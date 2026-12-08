@@ -9,6 +9,15 @@ const MecanicoExtAlias = () => {
   return <Navigate to={`/app-mecanico/${acessoId}${resto}`} replace />;
 };
 
+// Mantem URLs antigas e atalhos de locacao, mas abre Protocolo dentro da Central.
+const ProtocoloTabRedirect = () => {
+  const location = useLocation();
+  const pathname = location.pathname.startsWith('/admin/') ? '/admin/operacional' : '/operacional';
+  const params = new URLSearchParams(location.search);
+  params.set('tab', 'protocolo');
+  return <Navigate to={{ pathname, search: '?' + params.toString() }} replace />;
+};
+
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -55,6 +64,7 @@ import UniformePage from "@/pages/UniformePage";
 import EntregaImpressaoPage from "@/pages/EntregaImpressaoPage";
 import RelatorioVRPage from "@/pages/RelatorioVRPage";
 import RelatorioVTPage from "@/pages/RelatorioVTPage";
+import GaragemPage from "@/pages/GaragemPage";
 import ConsolidadoBeneficiosPage from "@/pages/ConsolidadoBeneficiosPage";
 import ConferenciaAtestadosBeneficiosPage from "@/pages/ConferenciaAtestadosBeneficiosPage";
 import RelatorioVRImpressaoPage from "@/pages/RelatorioVRImpressaoPage";
@@ -223,6 +233,7 @@ const AuthGate = () => {
         <Route path="/admin/uniformes" element={<UniformePage />} />
         <Route path="/admin/relatorio-vr" element={<RelatorioVRPage />} />
         <Route path="/admin/relatorio-vt" element={<RelatorioVTPage />} />
+        <Route path="/admin/garagem" element={<GaragemPage />} />
         <Route path="/admin/consolidado-vr" element={<ConsolidadoBeneficiosPage tipo="vr" />} />
         <Route path="/admin/consolidado-vt" element={<ConsolidadoBeneficiosPage tipo="vt" />} />
         <Route path="/admin/conferencia-atestados-vr" element={<ConferenciaAtestadosBeneficiosPage tipo="vr" />} />
@@ -234,7 +245,7 @@ const AuthGate = () => {
         <Route path="/admin/pre-cadastro-admissional" element={<PreCadastroAdmissionalPage />} />
         <Route path="/admin/prestadores" element={<PrestadoresPage />} />
         <Route path="/admin/galoes-combustivel" element={<CombustivelPage />} />
-        <Route path="/admin/protocolo" element={<Navigate to="/admin/operacional/protocolo" replace />} />
+        <Route path="/admin/protocolo" element={<ProtocoloTabRedirect />} />
         <Route path="/admin/documentos-ativos" element={<PrivateFleetGuard><DocumentosVeiculosPage /></PrivateFleetGuard>} />
         <Route path="/admin/aviso-ferias" element={<AvisoFeriasPage />} />
         <Route path="/admin/atestados" element={<AtestadosImportPage />} />
@@ -250,7 +261,7 @@ const AuthGate = () => {
         <Route path="/admin/monitoramento" element={<PrivateFleetGuard><RastreamentoFrotaPage /></PrivateFleetGuard>} />
         <Route path="/admin/gerenciar-usuarios" element={<Navigate to="/admin" replace />} />
         <Route path="/admin/operacional" element={<DespacharChamadoPage />} />
-        <Route path="/admin/operacional/protocolo" element={<ProtocoloPage />} />
+        <Route path="/admin/operacional/protocolo" element={<ProtocoloTabRedirect />} />
         <Route path="/admin/chamados" element={<Navigate to="/admin/operacional" replace />} />
         <Route path="/admin/app-mecanico" element={<AppMecanicoAdminPage />} />
         <Route path="/admin/app-operacional" element={<Navigate to="/admin/app-mecanico" replace />} />
@@ -292,7 +303,7 @@ const AuthGate = () => {
       <Route element={<OperacionalLayout />}>
         <Route path="/operacional" element={<DespacharChamadoPage />} />
         <Route path="/operacional/chamados" element={<DespacharChamadoPage />} />
-        <Route path="/operacional/protocolo" element={<ProtocoloPage />} />
+        <Route path="/operacional/protocolo" element={<ProtocoloTabRedirect />} />
         <Route path="/operacional/importacao-dados" element={<Navigate to="/operacional" replace />} />
       </Route>
 

@@ -1,7 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Bus, FileText, Lock, RefreshCw, RotateCcw, Save, Table, UtensilsCrossed } from 'lucide-react';
+import { Bus, FileText, Lock, RefreshCw, RotateCcw, Save, Send, Table, UtensilsCrossed } from 'lucide-react';
 import { toast } from 'sonner';
+import { jsPDF } from 'jspdf';
+import html2canvas from 'html2canvas';
+import * as XLSX from 'xlsx';
+import EmailPdfModal, { type EmailPdfDraft } from '@/components/EmailPdfModal';
 import { useApp } from '@/context/AppContext';
 import { calcPayrollBreakdown, formatCurrency, getComissaoPercentual, getHoraExtraSemanalPercentual } from '@/lib/calculations';
 import { getWorkingDays } from '@/lib/workingDays';
@@ -48,6 +52,7 @@ const FechamentoPage: React.FC<{ abrirInteligente?: boolean }> = ({ abrirIntelig
   const setDiasUteisManual = (value: number) => setViewState((current) => ({ ...current, diasUteisManual: value }));
   const setDomingosFeriados = (value: number) => setViewState((current) => ({ ...current, domingosFeriados: value }));
   const [saving, setSaving] = useState(false);
+  const [emailDraft, setEmailDraft] = useState<EmailPdfDraft | null>(null);
   const [retificationReason, setRetificationReason] = useState('');
   const saveQueueRef = useRef<Map<string, Promise<void>>>(new Map());
 
@@ -325,6 +330,104 @@ const FechamentoPage: React.FC<{ abrirInteligente?: boolean }> = ({ abrirIntelig
     document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
   };
 
+  const prepararEnvioContabilidade = async () => {
+    if (saving || !selectedCompanyData || compEmps.length === 0) {
+      toast.error('Selecione uma empresa com funcionários para enviar.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await persistAllEntries();
+      const rows = compEmps.map((emp) => {
+        const entry = compEntries.find((item) => item.employeeId === emp.id);
+        if (!entry) return null;
+        const calc = calcPayroll(emp, entry);
+        return {
+          Funcionario: emp.name, Empresa: selectedCompanyData.name,
+          Faltas: entry.faltasDias, Datas: getFaltaDatas(entry.observacoes),
+          HorasDescontadas: entry.atrasos || 0, HorasDocumento: getHorasDocumento(entry.observacoes),
+          HE50: entry.he50, HE60: entry.he60, HE100: entry.he100,
+          DSR: calc.dsrHE + calc.dsrComissao,
+          BaseComissao: entry.comissaoBase || 0, Comissao: calc.comissaoVal,
+          Adicional: entry.adicionais || 0, DescontoExtra: entry.descontosDiversos || 0,
+          Adiantamento: calc.adiantamento, Liquido: calc.liquido,
+          Observacoes: getObservacaoLivre(entry.observacoes),
+        };
+      }).filter((row): row is NonNullable<typeof row> => row !== null);
+      if (!rows.length) throw new Error('Não há apontamentos para anexar.');
+      const worksheet = XLSX.utils.json_to_sheet(rows);
+      worksheet['!cols'] = Object.keys(rows[0]).map((key) => ({ wch: key === 'Funcionario' ? 38 : 19 }));
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book, worksheet, 'Apontamento');
+      const workbook = XLSX.write(book, { bookType: 'xlsx', type: 'array' });
+      const excelBlob = new Blob([workbook], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+
+      // Reutiliza a MESMA página do PDF oficial (RelatorioImpressaoPage).
+      // A renderização antiga em jsPDF produzia um relatório diferente do botão "Salvar PDF".
+      const reportUrl = `/relatorio-impressao?empresa=${encodeURIComponent(selectedCompany)}&competencia=${encodeURIComponent(competencia)}&diasUteis=${diasUteis}&domingosFeriados=${domingosFeriados}`;
+      const iframe = document.createElement('iframe');
+      iframe.setAttribute('aria-hidden', 'true');
+      iframe.style.cssText = 'position:fixed;left:-15000px;top:0;width:1123px;height:900px;border:0;opacity:1;pointer-events:none';
+      document.body.appendChild(iframe);
+      let pdfBlob: Blob;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timeout = window.setTimeout(() => reject(new Error('O relatório oficial demorou a carregar. Tente novamente.')), 25000);
+          iframe.onload = () => { window.clearTimeout(timeout); resolve(); };
+          iframe.onerror = () => { window.clearTimeout(timeout); reject(new Error('Não foi possível abrir o relatório oficial.')); };
+          iframe.src = reportUrl;
+        });
+        const doc = iframe.contentDocument;
+        if (!doc) throw new Error('Acesso ao relatório indisponível.');
+        const reportNode = await new Promise<HTMLElement>((resolve, reject) => {
+          let attempts = 0;
+          const check = () => {
+            const node = doc.querySelector('#fech-print-area') as HTMLElement | null;
+            const text = node?.textContent || '';
+            if (node && text.includes(selectedCompanyData.name) && text.includes('Relatório de Apontamento')) { resolve(node); return; }
+            if (++attempts > 45) { reject(new Error('O relatório oficial não carregou os dados da empresa.')); return; }
+            window.setTimeout(check, 300);
+          };
+          check();
+        });
+        await doc.fonts?.ready;
+        await new Promise((resolve) => window.setTimeout(resolve, 650));
+        const canvas = await html2canvas(reportNode, {
+          backgroundColor: '#ffffff', scale: 2, useCORS: true,
+          width: 1123, windowWidth: 1123, logging: false,
+        });
+        if (canvas.width < 100 || canvas.height < 100) throw new Error('O PDF oficial não pôde ser renderizado.');
+        const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4', compress: true });
+        const pageW = pdf.internal.pageSize.getWidth();
+        const pageH = pdf.internal.pageSize.getHeight();
+        const ratio = Math.min(pageW / canvas.width, pageH / canvas.height);
+        const renderW = canvas.width * ratio;
+        const renderH = canvas.height * ratio;
+        pdf.addImage(canvas.toDataURL('image/png'), 'PNG', (pageW - renderW) / 2, 0, renderW, renderH);
+        pdfBlob = pdf.output('blob');
+      } finally {
+        iframe.remove();
+      }
+      const filename = `TOPAC_APONTAMENTO_${selectedCompanyData.name}_${competencia}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const goiania = /goi[âa]nia/i.test(selectedCompanyData.name);
+      setEmailDraft({
+        to: goiania ? ['requisicao@incocontabilidade.com.br'] : ['marisa@aatconsultoria.com.br', 'dp@aatconsultoria.com.br'],
+        subject: `[TOPAC RH PRO] Apontamento - ${selectedCompanyData.name} - ${competencia}`,
+        body: `Prezados,\n\nSegue o apontamento da empresa ${selectedCompanyData.name}, competência ${competencia}, com relatórios PDF e Excel para conferência.\n\nAtenciosamente,\nTOPAC RH PRO`,
+        moduleOrigin: 'contabilidade_folha',
+        threadKey: `apontamento:${selectedCompany}:${competencia}`,
+        attachments: [
+          { attachmentBlob: pdfBlob, attachmentName: `${filename}.pdf`, attachmentContentType: 'application/pdf' },
+          { attachmentBlob: excelBlob, attachmentName: `${filename}.xlsx`, attachmentContentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+        ],
+      });
+    } catch (error: any) {
+      toast.error(error?.message || 'Não foi possível preparar os anexos.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const openPdf = () => navigate(`/relatorio-impressao?empresa=${selectedCompany}&competencia=${competencia}&diasUteis=${diasUteis}&domingosFeriados=${domingosFeriados}`);
   const statusColor = fechamento.status === 'fechado' ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-300' : fechamento.status === 'em_conferencia' ? 'border-amber-400/30 bg-amber-500/10 text-amber-300' : 'border-violet-400/30 bg-violet-500/10 text-violet-300';
   const inputClass = 'h-7 w-full min-w-0 border-violet-400/20 bg-black/20 px-1 text-[10px] focus:border-violet-400/60';
@@ -385,7 +488,7 @@ const FechamentoPage: React.FC<{ abrirInteligente?: boolean }> = ({ abrirIntelig
       <section className="card-premium overflow-hidden">
         <div className="flex flex-col gap-3 border-b border-violet-400/20 p-4 md:flex-row md:items-center md:justify-between">
           <div><h2 className="text-base font-bold text-foreground">Apontamento para Contabilidade</h2><p className="text-xs text-muted-foreground">Grade única e editável. Funcionário e empresa são fixos; os demais apontamentos podem ser preenchidos aqui.</p></div>
-          <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={exportApontamentoCsv}><Table className="mr-2 h-4 w-4" /> Exportar Excel</Button><Button variant="outline" size="sm" onClick={openPdf}><FileText className="mr-2 h-4 w-4" /> PDF</Button></div>
+          <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={exportApontamentoCsv}><Table className="mr-2 h-4 w-4" /> Exportar Excel</Button><Button variant="outline" size="sm" onClick={openPdf}><FileText className="mr-2 h-4 w-4" /> PDF</Button><Button size="sm" disabled={saving} onClick={prepararEnvioContabilidade}><Send className="mr-2 h-4 w-4" /> Enviar para Contabilidade</Button></div>
         </div>
         <div className="max-h-[calc(100vh-315px)] w-full overflow-auto overscroll-contain [scrollbar-gutter:stable]">
           <table className="w-full table-fixed text-[10px]">
@@ -443,8 +546,10 @@ const FechamentoPage: React.FC<{ abrirInteligente?: boolean }> = ({ abrirIntelig
           )}
           <Button onClick={openPdf} variant="outline"><FileText className="mr-2 h-4 w-4" /> Gerar PDF</Button>
           <Button onClick={exportApontamentoCsv} variant="outline"><Table className="mr-2 h-4 w-4" /> Exportar Excel</Button>
+          <Button disabled={saving} onClick={prepararEnvioContabilidade}><Send className="mr-2 h-4 w-4" /> Enviar para Contabilidade</Button>
         </div>
       </section>
+      <EmailPdfModal open={!!emailDraft} draft={emailDraft} onOpenChange={(open) => { if (!open) setEmailDraft(null); }} />
     </div>
   );
 };
