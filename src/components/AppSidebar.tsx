@@ -4,26 +4,34 @@ import {
   LayoutDashboard, Building2, FileText, LogOut,
   HardHat, Shirt, History, Fuel, Car,
   UserCheck, Package, ClipboardList, Receipt, ClipboardCheck, Wrench,
-  ShoppingCart, Headphones, PanelLeftClose, PanelLeftOpen, Radar, Tags,
+  ShoppingCart, Headphones, PanelLeftClose, PanelLeftOpen, Radar, Tags, Archive,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { cn } from '@/lib/utils';
+import { isAdminRhRestrito, isAssinaturaDigitalBlockedPath } from '@/lib/adminRhRestrictions';
 import { isDirectorRole } from '@/lib/directorPermissions';
+import { usePrivateModuleAccess } from '@/hooks/usePrivateModuleAccess';
 
 interface MenuItem { label: string; icon: React.ElementType; path: string }
 
 const menuItems: MenuItem[] = [
   { label: 'Dashboard', icon: LayoutDashboard, path: '/admin' },
   { label: 'Empresas', icon: Building2, path: '/admin/empresas' },
+  { label: 'VR — Vale-refeição', icon: Receipt, path: '/admin/relatorio-vr' },
+  { label: 'VT — Vale-transporte', icon: Receipt, path: '/admin/relatorio-vt' },
+  { label: 'Garagem', icon: Car, path: '/admin/garagem' },
   { label: 'Assinatura Digital', icon: Receipt, path: '/admin/folha-pagamento' },
   { label: 'Central da Contabilidade', icon: ClipboardCheck, path: '/admin/central-contabilidade' },
+  { label: 'Apontamento Inteligente', icon: ClipboardCheck, path: '/admin/apontamento-inteligente' },
 ];
 
 const operationalItems: MenuItem[] = [
   { label: 'Operacional', icon: ClipboardList, path: '/admin/operacional' },
   { label: 'App Mecânico', icon: Wrench, path: '/admin/app-mecanico' },
+  { label: 'Ponto dos Mecânicos', icon: ClipboardCheck, path: '/admin/fechamento-ponto' },
   { label: 'Relatório de Abastecimento', icon: Fuel, path: '/admin/abastecimento-qrcode' },
   { label: 'Almoxarifado', icon: Package, path: '/admin/almoxarifado' },
+  { label: 'Estoque Interno', icon: Archive, path: '/admin/estoque-interno' },
   { label: 'Etiquetas', icon: Tags, path: '/admin/etiquetas' },
   { label: 'Combustível', icon: Fuel, path: '/admin/galoes-combustivel' },
   { label: 'Frota / Documentos', icon: Car, path: '/admin/documentos-ativos' },
@@ -34,6 +42,8 @@ const operationalItems: MenuItem[] = [
   { label: 'Compras', icon: ShoppingCart, path: '/admin/compras' },
   { label: 'Histórico', icon: History, path: '/admin/historico' },
 ];
+
+const PRIVATE_FLEET_PATHS = new Set(['/admin/documentos-ativos', '/admin/monitoramento']);
 
 const directorItems: MenuItem[] = [
   { label: 'Central TOPAC', icon: LayoutDashboard, path: '/admin' },
@@ -61,10 +71,13 @@ const savedModuleRoute = (basePath: string) => {
 interface Props { collapsed: boolean; onToggle: () => void }
 
 const AppSidebar: React.FC<Props> = ({ collapsed, onToggle }) => {
-  const { logout, userRoles } = useApp();
+  const { logout, userRoles, session } = useApp();
   const location = useLocation();
+  const { allowed: canViewFrota } = usePrivateModuleAccess('frota_ipva');
   const isDirector = isDirectorRole(userRoles) && !userRoles.includes('admin');
-  const items = isDirector ? directorItems : [...menuItems, ...operationalItems];
+  const visibleOperationalItems = operationalItems.filter(item => canViewFrota || !PRIVATE_FLEET_PATHS.has(item.path));
+  const items = (isDirector ? directorItems : [...menuItems, ...visibleOperationalItems])
+    .filter(item => !isAdminRhRestrito(session?.user?.email) || !isAssinaturaDigitalBlockedPath(item.path));
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

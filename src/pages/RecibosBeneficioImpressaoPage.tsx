@@ -5,8 +5,9 @@ import { useSearchParams } from 'react-router-dom';
 import { useApp } from '@/context/AppContext';
 import { getWorkingDays, getFirstBusinessDayOfNextMonth } from '@/lib/workingDays';
 import { formatCurrency } from '@/lib/calculations';
-import { buildVRReportRows, buildVTReportRows, type BenefitReportRow } from '@/lib/benefitReports';
+import { buildVRReportRows, buildVTReportRows, getPreviousCompetencia, applyBenefitCorrection, type BenefitReportRow } from '@/lib/benefitReports';
 import { useRecibosCorrecoes } from '@/hooks/useRecibosCorrecoes';
+import { useOperatorIdentity } from '@/hooks/useOperatorIdentity';
 import EmailPdfModal, { type EmailPdfDraft } from '@/components/EmailPdfModal';
 import { buildPdfFileName, competenciaPdfPart, downloadPdfBlob } from '@/lib/savePdf';
 import { CC_OBRIGATORIO } from '@/lib/emailUtils';
@@ -27,18 +28,7 @@ const formatInputDateBr = (value: string) => {
   if (!match) return value;
   return `${match[3]}/${match[2]}/${match[1]}`;
 };
-const applyCorrecao = (r: BenefitReportRow, c: any | undefined): BenefitReportRow => {
-  if (!c) return r;
-  return {
-    ...r,
-    valorDiario: Number(c.valor_diario_corrigido ?? r.valorDiario),
-    diasFinais: Number(c.dias_finais_corrigido ?? r.diasFinais),
-    valorTotal: Number(c.valor_total_corrigido ?? r.valorTotal),
-    corrigido: true,
-    correcaoMotivo: c.motivo,
-    correcaoObservacao: c.observacao,
-  };
-};
+const applyCorrecao = applyBenefitCorrection;
 
 const sanitizeFileName = (value: string) =>
   (value || 'recibos')
@@ -67,6 +57,7 @@ const getEmailDestinoRecibo = (companyName: string) => {
 const RecibosBeneficioImpressaoPage: React.FC = () => {
   const { companies, employees, entries, getOrCreateEntries, dataLoading, loading, session } = useApp();
   const [searchParams] = useSearchParams();
+  const operador = useOperatorIdentity();
   const [sendingEmail, setSendingEmail] = useState(false);
   const [savingPdf, setSavingPdf] = useState(false);
   const [emailPdfDraft, setEmailPdfDraft] = useState<EmailPdfDraft | null>(null);
@@ -81,13 +72,17 @@ const RecibosBeneficioImpressaoPage: React.FC = () => {
   const funcionarioIds = funcionariosParam ? funcionariosParam.split(',').filter(Boolean) : null;
 
   const diasUteis = diasUteisManual > 0 ? diasUteisManual : getWorkingDays(competencia);
+  const competenciaAnterior = getPreviousCompetencia(competencia);
   const dataEmissao = new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
   const dataPagamento = formatInputDateBr(dataPagamentoParam) || getFirstBusinessDayOfNextMonth(competencia);
 
   useEffect(() => {
-    if (!dataLoading) empresaIds.forEach((cid) => getOrCreateEntries(cid, competencia));
+    if (!dataLoading) empresaIds.forEach((cid) => {
+      getOrCreateEntries(cid, competencia);
+      if (competenciaAnterior) getOrCreateEntries(cid, competenciaAnterior);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [empresasParam, competencia, dataLoading]);
+  }, [empresasParam, competencia, competenciaAnterior, dataLoading]);
 
   const correcoesVR = useRecibosCorrecoes({ tipo: 'vr', competencia });
   const correcoesVT = useRecibosCorrecoes({ tipo: 'vt', competencia });
@@ -103,15 +98,16 @@ const RecibosBeneficioImpressaoPage: React.FC = () => {
       const baseEmps = employees.filter(
         (e) => e.companyId === cid && e.status === 'ativo' && e.categoria === 'operacional',
       );
-      const compEntries = entries.filter((e) => e.companyId === cid && e.competencia === competencia);
+      const compEntries = entries.filter((e) => e.companyId === cid &&
+        (e.competencia === competencia || e.competencia === competenciaAnterior));
 
       const vrEmps = baseEmps.filter((e: any) => e.vrAtivo);
       const vtEmps = baseEmps.filter((e: any) => e.vtAtivo);
 
-      const vrRowsAll = buildVRReportRows(vrEmps, compEntries, diasUteis).map((r) =>
+      const vrRowsAll = buildVRReportRows(vrEmps, compEntries, diasUteis, competencia).map((r) =>
         applyCorrecao(r, correcoesVR.findFor('vr', cid, r.emp.id, competencia)),
       );
-      const vtRowsAll = buildVTReportRows(vtEmps, compEntries, diasUteis).map((r) =>
+      const vtRowsAll = buildVTReportRows(vtEmps, compEntries, diasUteis, competencia).map((r) =>
         applyCorrecao(r, correcoesVT.findFor('vt', cid, r.emp.id, competencia)),
       );
 
@@ -133,7 +129,7 @@ const RecibosBeneficioImpressaoPage: React.FC = () => {
       });
     }
     return out;
-  }, [empresaIds, companies, employees, entries, competencia, diasUteis, formato, funcionariosParam, correcoesVR, correcoesVT, dataLoading, loading]);
+  }, [empresaIds, companies, employees, entries, competencia, competenciaAnterior, diasUteis, formato, funcionariosParam, correcoesVR, correcoesVT, dataLoading, loading]);
 
   const competenciaLabel = competenciaPt(competencia);
 
@@ -253,7 +249,8 @@ const RecibosBeneficioImpressaoPage: React.FC = () => {
       doc.setFontSize(8);
       doc.text('Assinatura do colaborador', 105, assinaturaY + 6, { align: 'center' });
       doc.text(`Nome: ${emp.name || '-'}`, 105, assinaturaY + 12, { align: 'center' });
-      doc.text('Data: ____/____/________', 105, assinaturaY + 18, { align: 'center' });
+      doc.setFontSize(7);
+      doc.text(`Operador administrativo: ${operador.nome || 'NÃO IDENTIFICADO'}`, pageLeft, assinaturaY + 22);
 
       doc.setDrawColor(156, 163, 175);
       const footerY = Math.min(266, Math.max(assinaturaY + 28, isAmbos ? 252 : 236));
@@ -417,7 +414,7 @@ const RecibosBeneficioImpressaoPage: React.FC = () => {
             <strong>PrÃ©-visualizaÃ§Ã£o:</strong> {recibos.length} recibo(s) â {recibos.length} pÃ¡gina(s) ({formatoLabel})
             {recibos.some((r) => r.vr?.corrigido || r.vt?.corrigido) && (
               <span className="ml-2 inline-flex items-center gap-1 text-amber-700 bg-amber-50 border border-amber-300 rounded px-2 py-0.5 text-xs">
-                â  Inclui recibo(s) com correÃ§Ã£o administrativa
+                Atenção: inclui recibo(s) com correção administrativa
               </span>
             )}
           </div>
@@ -466,7 +463,7 @@ const RecibosBeneficioImpressaoPage: React.FC = () => {
                 <div className="mt-12">
                   <div className="border-t border-black w-3/4 mx-auto pt-1 text-center text-xs">Assinatura do colaborador</div>
                   <p className="text-center text-xs mt-1">Nome: {emp.name}</p>
-                  <p className="text-center text-xs mt-1">Data: ____/____/________</p>
+                  
                 </div>
 
                 <div className="mt-8 pt-3 border-t border-gray-400 text-center text-[9px] text-gray-500">{' '}</div>

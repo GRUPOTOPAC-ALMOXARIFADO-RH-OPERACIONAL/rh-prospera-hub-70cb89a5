@@ -1,6 +1,8 @@
 import { Buffer } from 'node:buffer';
+import { withDaphineCc } from '../src/lib/emailPolicy.js';
 import { randomUUID } from 'node:crypto';
 import { addEvent, getServiceClient, PAYROLL_BUCKET, readBody, requireAdmin, sendJson, sha256 } from '../src/server/payrollServer.js';
+import { loadPdfJsNode } from '../src/server/pdfJsNode.js';
 
 const INBOX_BUCKET = 'contabilidade-inbox';
 const MAX_ORIGINAL_BYTES = 50 * 1024 * 1024;
@@ -9,6 +11,7 @@ const MAX_EMAIL_ATTACHMENTS_BYTES = 20 * 1024 * 1024;
 const TOPAC_CENTRAL_EMAIL = 'adm.matriz@topac.com.br';
 const TOPAC_ROBSON_EMAIL = 'robson@topac.com.br';
 const TOPAC_GOIANIA_EMAIL = 'adm.gyn@topac.com.br';
+const GOIANIA_ACCOUNTING_EMAIL = 'requisicao@incocontabilidade.com.br';
 const VANESSA_EMAIL = 'dp@aatconsultoria.com.br';
 const MARISA_EMAIL = 'marisa@aatconsultoria.com.br';
 const DEFAULT_EMAIL_FROM = 'TOPAC RH PRO <no-reply@topacrh.pro>';
@@ -35,6 +38,27 @@ const counterpartFor = (email: unknown) => {
 const competenceLabel = (value: unknown) => {
   const [year, month] = clean(value).split('-');
   return year && month ? `${month}/${year}` : clean(value);
+};
+
+const structuredPdfLines = (items: Array<{ str?: string; transform?: number[] }>) => {
+  const positioned = (items || [])
+    .filter(item => clean(item?.str))
+    .map((item, index) => ({
+      str: clean(item.str),
+      x: Number(item.transform?.[4] ?? index),
+      y: Number(item.transform?.[5] ?? 0),
+      index,
+    }));
+  const rows: Array<{ y:number; parts:Array<{ x:number; str:string; index:number }> }> = [];
+  for (const item of positioned) {
+    const row = rows.find(current => Math.abs(current.y - item.y) <= 2.5);
+    if (row) row.parts.push({ x:item.x, str:item.str, index:item.index });
+    else rows.push({ y:item.y, parts:[{ x:item.x, str:item.str, index:item.index }] });
+  }
+  return rows
+    .sort((a,b) => b.y - a.y)
+    .map(row => row.parts.sort((a,b) => a.x - b.x || a.index - b.index).map(part => part.str).join(' ').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
 };
 
 const competenceNow = () => {
@@ -108,7 +132,6 @@ const getCycle = async (service: any, cycleId: string) => {
 };
 
 const assertCycleUploadAllowed = (cycle: any) => {
-  if (cycle.status === 'conferido') throw Object.assign(new Error('ciclo_ja_conferido'), { status: 409 });
   if (cycle.tipo === 'pagamento' && !cycle.apontamento_liberado_em) {
     throw Object.assign(new Error('aguardando_apontamento'), { status: 409 });
   }
@@ -147,7 +170,7 @@ const sendResend = async (input: { to: string[]; cc?: string[]; replyTo?: string
   const resendKey = clean(process.env.RESEND_API_KEY);
   if (!resendKey) return { status: 'erro', error: 'RESEND_API_KEY ausente' };
   const to = uniqueEmails(input.to);
-  const cc = uniqueEmails(input.cc || []).filter(email => !to.includes(email));
+  const cc = withDaphineCc(to, uniqueEmails(input.cc || []));
   if (!to.length) return { status: 'erro', error: 'destinatario_ausente' };
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;color:#111827;line-height:1.6;max-width:720px">${input.body.split('\n').map(line => line ? `<p style="margin:5px 0">${htmlEscape(line)}</p>` : '<div style="height:8px"></div>').join('')}</div>`;
   const response = await fetch('https://api.resend.com/emails', {
@@ -175,10 +198,13 @@ const sendSubmissionEmail = async (service: any, cycle: any, user: any, identifi
   const companyName = clean(company?.nome) || 'Empresa';
   const { attachments, uploads } = await buildCycleAttachments(service, cycle.id);
   const counterpart = counterpartFor(user.email);
-  const to = cycle.portal === 'goiania' ? [TOPAC_GOIANIA_EMAIL] : [TOPAC_CENTRAL_EMAIL];
-  const cc = cycle.portal === 'goiania'
-    ? uniqueEmails([clean(user.email)])
-    : uniqueEmails([TOPAC_ROBSON_EMAIL, clean(user.email), counterpart]);
+  // Quando a Contabilidade devolve arquivos ao RH, a Matriz recebe como destino
+  // principal. Em Goiânia, Robson, ADM Goiânia e a própria Contabilidade ficam
+  // copiados para manter o mesmo rastro formal do restante do fluxo.
+  const to = [TOPAC_CENTRAL_EMAIL];
+  const cc = withDaphineCc(to, cycle.portal === 'goiania'
+    ? uniqueEmails([TOPAC_ROBSON_EMAIL, TOPAC_GOIANIA_EMAIL, clean(user.email)])
+    : uniqueEmails([TOPAC_ROBSON_EMAIL, clean(user.email), counterpart]));
   const processLabel = cycle.tipo === 'adiantamento' ? 'Adiantamento' : 'Pagamento';
   const names = uploads.map((row: any) => `• ${row.arquivo_nome}`).join('\n');
   const body = [
@@ -213,7 +239,7 @@ const sendSubmissionEmail = async (service: any, cycle: any, user: any, identifi
     formalizacao_destinos: uniqueEmails([...to, ...cc]),
     updated_at: now,
   }).eq('ciclo_id', cycle.id);
-  return result;
+  return { ...result, to, cc };
 };
 
 const sendApprovalEmail = async (service: any, cycle: any, documentsReleased: number) => {
@@ -228,10 +254,14 @@ const sendApprovalEmail = async (service: any, cycle: any, documentsReleased: nu
   const processLabel = cycle.tipo === 'adiantamento' ? 'Adiantamento' : 'Pagamento';
   const uploaderEmail = clean(accountingUser?.email);
   const counterpart = counterpartFor(uploaderEmail);
-  const to = uniqueEmails([uploaderEmail || (cycle.portal === 'goiania' ? TOPAC_GOIANIA_EMAIL : VANESSA_EMAIL)]);
-  const cc = cycle.portal === 'goiania'
-    ? uniqueEmails([TOPAC_GOIANIA_EMAIL])
-    : uniqueEmails([counterpart, TOPAC_CENTRAL_EMAIL, TOPAC_ROBSON_EMAIL]).filter(email => !to.includes(email));
+  // No retorno do RH, a Contabilidade é o destinatário principal.
+  // Matriz e Robson ficam sempre em cópia; Goiânia também inclui o ADM da filial.
+  const to = cycle.portal === 'goiania'
+    ? uniqueEmails([uploaderEmail || GOIANIA_ACCOUNTING_EMAIL])
+    : uniqueEmails([uploaderEmail || VANESSA_EMAIL]);
+  const cc = withDaphineCc(to, cycle.portal === 'goiania'
+    ? uniqueEmails([TOPAC_CENTRAL_EMAIL, TOPAC_ROBSON_EMAIL, TOPAC_GOIANIA_EMAIL])
+    : uniqueEmails([counterpart, TOPAC_CENTRAL_EMAIL, TOPAC_ROBSON_EMAIL]));
   const body = [
     'Prezados,', '',
     `O ${processLabel} enviado para ${companyName} foi conferido e aprovado pelo RH.`, '',
@@ -252,7 +282,17 @@ const sendApprovalEmail = async (service: any, cycle: any, documentsReleased: nu
     email_retorno_em: result.status === 'enviado' ? now : null,
     updated_at: now,
   }).eq('id', cycle.id);
-  return result;
+  return { ...result, to, cc };
+};
+
+const safeFormalizationEmail = async (label: string, work: () => Promise<any>) => {
+  try {
+    return await work();
+  } catch (error: any) {
+    const detail = String(error?.message || error || 'email_side_effect_failed').slice(0, 1000);
+    console.error(`[accounting-payroll-flow][email-isolated][${label}]`, detail);
+    return { status: 'erro', error: detail, isolated: true };
+  }
 };
 
 const portalState = async (service: any, user: any, portal: string) => {
@@ -279,33 +319,85 @@ const portalState = async (service: any, user: any, portal: string) => {
   return { competence, companies, cycles: cycles || [], employees: employees || [], documents: docs || [] };
 };
 
-const adminState = async (service: any) => {
-  const competence = competenceNow();
-  const { data: principalUsers, error: userError } = await service.from('contabilidade_portal_usuarios').select('id').eq('portal', 'principal').eq('ativo', true);
+const adminState = async (service: any, competenceInput?: unknown) => {
+  const competence = validateCompetence(competenceInput);
+  const shouldEnsureCycles = competence === competenceNow();
+
+  // A Central do RH precisa enxergar os dois portais. Antes, o painel administrativo
+  // carregava somente o portal principal e os ciclos de Goiânia ficavam invisíveis
+  // para conferência final, embora existissem no banco.
+  const { data: portalUsers, error: userError } = await service
+    .from('contabilidade_portal_usuarios')
+    .select('id,portal')
+    .eq('ativo', true)
+    .in('portal', ['principal', 'goiania']);
   if (userError) throw userError;
-  const userIds = (principalUsers || []).map((row: any) => String(row.id || '')).filter(Boolean);
+
+  const userIds = (portalUsers || []).map((row: any) => String(row.id || '')).filter(Boolean);
+  const portalByUser = new Map((portalUsers || []).map((row: any) => [String(row.id), String(row.portal)]));
+
   const { data: access, error: accessError } = userIds.length
-    ? await service.from('contabilidade_portal_acesso_empresas').select('empresa_id').in('portal_user_id', userIds)
+    ? await service
+        .from('contabilidade_portal_acesso_empresas')
+        .select('portal_user_id,empresa_id')
+        .in('portal_user_id', userIds)
     : { data: [], error: null } as any;
   if (accessError) throw accessError;
-  const companyIds = Array.from(new Set((access || []).map((row: any) => String(row.empresa_id || '')).filter(Boolean))) as string[];
-  for (const companyId of companyIds) {
-    await ensureCycle(service, { portal: 'principal', companyId, competence, type: 'adiantamento' });
-    await ensureCycle(service, { portal: 'principal', companyId, competence, type: 'pagamento' });
+
+  const scopeKeys = new Set<string>();
+  const scopes: Array<{ portal: 'principal' | 'goiania'; companyId: string }> = [];
+  for (const row of access || []) {
+    const companyId = String((row as any).empresa_id || '');
+    const portal = String(portalByUser.get(String((row as any).portal_user_id)) || '');
+    if (!companyId || !['principal', 'goiania'].includes(portal)) continue;
+    const key = `${portal}:${companyId}`;
+    if (scopeKeys.has(key)) continue;
+    scopeKeys.add(key);
+    scopes.push({ portal: portal as 'principal' | 'goiania', companyId });
   }
+
+  if (shouldEnsureCycles) {
+    for (const scope of scopes) {
+      await ensureCycle(service, { portal: scope.portal, companyId: scope.companyId, competence, type: 'adiantamento' });
+      await ensureCycle(service, { portal: scope.portal, companyId: scope.companyId, competence, type: 'pagamento' });
+    }
+  }
+
+  const companyIds = Array.from(new Set(scopes.map((scope) => scope.companyId)));
   const [{ data: companies, error: companyError }, { data: cycles, error: cycleError }] = await Promise.all([
-    companyIds.length ? service.from('empresas').select('id,nome,codigo,cnpj').in('id', companyIds).order('nome') : Promise.resolve({ data: [], error: null }),
-    companyIds.length ? service.from('contabilidade_folha_ciclos').select('*').eq('portal', 'principal').in('empresa_id', companyIds).eq('competencia', competence).eq('ativo', true).order('tipo').order('empresa_id') : Promise.resolve({ data: [], error: null }),
+    companyIds.length
+      ? service.from('empresas').select('id,nome,codigo,cnpj').in('id', companyIds).order('nome')
+      : Promise.resolve({ data: [], error: null }),
+    companyIds.length
+      ? service.from('contabilidade_folha_ciclos')
+          .select('*')
+          .in('portal', ['principal', 'goiania'])
+          .in('empresa_id', companyIds)
+          .eq('competencia', competence)
+          .eq('ativo', true)
+          .order('portal')
+          .order('tipo')
+          .order('empresa_id')
+      : Promise.resolve({ data: [], error: null }),
   ] as any);
   if (companyError) throw companyError;
   if (cycleError) throw cycleError;
+
   const cycleIds = (cycles || []).map((row: any) => row.id);
   const [{ data: docs, error: docError }, { data: uploads, error: uploadError }] = await Promise.all([
-    cycleIds.length ? service.from('contabilidade_folha_documentos').select('*').in('ciclo_id', cycleIds).order('created_at') : Promise.resolve({ data: [], error: null }),
-    cycleIds.length ? service.from('contabilidade_portal_uploads').select('id,ciclo_id,empresa_id,arquivo_nome,processo_tipo,processamento_status,processamento_detalhes,formalizacao_email_status,created_at,storage_bucket,storage_path').in('ciclo_id', cycleIds).order('created_at') : Promise.resolve({ data: [], error: null }),
+    cycleIds.length
+      ? service.from('contabilidade_folha_documentos').select('*').in('ciclo_id', cycleIds).order('created_at')
+      : Promise.resolve({ data: [], error: null }),
+    cycleIds.length
+      ? service.from('contabilidade_portal_uploads')
+          .select('id,ciclo_id,empresa_id,arquivo_nome,processo_tipo,processamento_status,processamento_detalhes,formalizacao_email_status,created_at,storage_bucket,storage_path,origem_tipo')
+          .in('ciclo_id', cycleIds)
+          .order('created_at')
+      : Promise.resolve({ data: [], error: null }),
   ] as any);
   if (docError) throw docError;
   if (uploadError) throw uploadError;
+
   return { competence, companies: companies || [], cycles: cycles || [], documents: docs || [], uploads: uploads || [] };
 };
 
@@ -319,7 +411,7 @@ export default async function handler(req: any, res?: any) {
     if (action.startsWith('admin_')) {
       const { user } = await requireAdmin(req);
 
-      if (action === 'admin_state') return sendJson(res, { ok: true, ...(await adminState(service)) });
+      if (action === 'admin_state') return sendJson(res, { ok: true, ...(await adminState(service, body.competencia)) });
 
       if (action === 'admin_release_payment') {
         const companyId = clean(body.empresa_id);
@@ -335,6 +427,30 @@ export default async function handler(req: any, res?: any) {
         }).eq('id', cycle.id).select('*').single();
         if (error) throw error;
         return sendJson(res, { ok: true, cycle: data });
+      }
+
+      if (action === 'admin_ack_return') {
+        const cycle = await getCycle(service, clean(body.ciclo_id));
+        const { count, error: uploadError } = await service
+          .from('contabilidade_portal_uploads')
+          .select('id', { count: 'exact', head: true })
+          .eq('ciclo_id', cycle.id)
+          .neq('origem_tipo', 'rh_apontamento');
+        if (uploadError) throw uploadError;
+        if (!count) return sendJson(res, { ok: false, error: 'retorno_contabilidade_nao_encontrado' }, 409);
+
+        if (cycle.rh_recebeu_em) {
+          return sendJson(res, { ok: true, cycle, already_confirmed: true });
+        }
+
+        const now = new Date().toISOString();
+        const { data, error } = await service.from('contabilidade_folha_ciclos').update({
+          rh_recebeu_em: now,
+          rh_recebeu_por: user.id,
+          updated_at: now,
+        }).eq('id', cycle.id).select('*').single();
+        if (error) throw error;
+        return sendJson(res, { ok: true, cycle: data, already_confirmed: false });
       }
 
       if (action === 'admin_approve_cycle') {
@@ -360,7 +476,17 @@ export default async function handler(req: any, res?: any) {
           status: 'conferido', conferido_em: now, conferido_por: user.id, observacao: null, updated_at: now,
         }).eq('id', cycle.id).select('*').single();
         if (error) throw error;
-        const emailResult = await sendApprovalEmail(service, { ...cycle, ...data }, documentIds.length);
+        const emailResult = await safeFormalizationEmail('approval', () => sendApprovalEmail(service, { ...cycle, ...data }, documentIds.length));
+        try {
+          await service.from('email_envios_log').insert({
+            user_id:user.id, usuario_nome:user.email || 'Administrador', email_corporativo_usado:TOPAC_CENTRAL_EMAIL,
+            email_remetente:verifiedFrom(), reply_to:TOPAC_CENTRAL_EMAIL, provider:'resend',
+            modulo_origem:'contabilidade_retorno', documento_id:null, documento_nome:`${cycle.tipo} - ${cycle.competencia}`,
+            destinatarios:(emailResult.to || []).join('; '), cc:(emailResult.cc || []).join('; '),
+            assunto:`${cycle.tipo === 'adiantamento' ? 'Adiantamento' : 'Pagamento'} conferido / OK`,
+            status:emailResult.status === 'enviado' ? 'enviado' : 'erro', erro:emailResult.error || null, enviado_em:new Date().toISOString(),
+          });
+        } catch (logError) { console.warn('[accounting-payroll-flow] approval email log failed', logError); }
         return sendJson(res, { ok: true, cycle: data, documentos_liberados: documentIds.length, email_status: emailResult.status, email_error: emailResult.error || null });
       }
 
@@ -401,10 +527,22 @@ export default async function handler(req: any, res?: any) {
 
     if (action === 'ack_apontamento') {
       if (cycle.tipo !== 'pagamento' || !cycle.apontamento_liberado_em) return sendJson(res, { ok: false, error: 'apontamento_nao_liberado' }, 409);
+
+      // Idempotente: repetir a confirmação (duplo clique, rede lenta, retry do navegador)
+      // nunca transforma uma operação já concluída em erro.
+      if (cycle.contabilidade_recebeu_em) {
+        return sendJson(res, { ok: true, cycle, already_confirmed: true, email_isolated: true });
+      }
+
       const now = new Date().toISOString();
-      const { data, error } = await service.from('contabilidade_folha_ciclos').update({ contabilidade_recebeu_em: now, status: 'recebido', updated_at: now }).eq('id', cycle.id).select('*').single();
+      const { data, error } = await service.from('contabilidade_folha_ciclos').update({
+        contabilidade_recebeu_em: now,
+        status: 'recebido',
+        updated_at: now,
+      }).eq('id', cycle.id).select('*').single();
       if (error) throw error;
-      return sendJson(res, { ok: true, cycle: data });
+
+      return sendJson(res, { ok: true, cycle: data, already_confirmed: false, email_isolated: true });
     }
 
     assertCycleUploadAllowed(cycle);
@@ -447,6 +585,56 @@ export default async function handler(req: any, res?: any) {
       if (error) throw error;
       await service.from('contabilidade_folha_ciclos').update({ status: 'processando', enviado_por_portal_user_id: user.id, email_envio_status: 'pendente', updated_at: now }).eq('id', cycle.id);
       return sendJson(res, { ok: true, upload: data });
+    }
+
+    if (action === 'analyze_original') {
+      const uploadId = clean(body.upload_id);
+      if (!uploadId) return sendJson(res, { ok: false, error: 'upload_id_obrigatorio' }, 400);
+      const { data: upload, error: uploadError } = await service.from('contabilidade_portal_uploads')
+        .select('id,ciclo_id,empresa_id,storage_bucket,storage_path,arquivo_nome')
+        .eq('id', uploadId)
+        .eq('ciclo_id', cycle.id)
+        .eq('empresa_id', companyId)
+        .maybeSingle();
+      if (uploadError || !upload) return sendJson(res, { ok: false, error: 'upload_original_invalido' }, 404);
+
+      const { data: stored, error: downloadError } = await service.storage
+        .from(upload.storage_bucket || INBOX_BUCKET)
+        .download(upload.storage_path);
+      if (downloadError || !stored) throw downloadError || new Error('pdf_nao_encontrado');
+      const bytes = new Uint8Array(await stored.arrayBuffer());
+      if (!bytes.length) throw new Error('pdf_vazio');
+
+      const pdfjs: any = await loadPdfJsNode();
+      const loading = pdfjs.getDocument({
+        data: new Uint8Array(bytes),
+        isEvalSupported: false,
+        disableFontFace: true,
+        useSystemFonts: true,
+      });
+      let pdf: any = null;
+      try {
+        pdf = await loading.promise;
+        const pages: Array<{ page:number; text:string; lines:string[] }> = [];
+        for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+          const page = await pdf.getPage(pageNumber);
+          const content = await page.getTextContent({ disableNormalization:false });
+          const lines = structuredPdfLines((content.items || []) as any[]);
+          pages.push({ page:pageNumber, text:lines.join('\n').trim(), lines });
+          try { page.cleanup?.(); } catch { /* noop */ }
+        }
+        return sendJson(res, {
+          ok: true,
+          upload_id: upload.id,
+          arquivo_nome: upload.arquivo_nome,
+          total_pages: pages.length,
+          pages,
+          engine: 'server-pdfjs-dommatrix-safe',
+        });
+      } finally {
+        try { await loading.destroy?.(); } catch { /* noop */ }
+        try { await pdf?.destroy?.(); } catch { /* noop */ }
+      }
     }
 
     if (action === 'register_page') {
@@ -614,7 +802,17 @@ export default async function handler(req: any, res?: any) {
         processamento_detalhes: { identificados: Number(identified || 0), revisar: Number(review || 0) },
         updated_at: now,
       }).eq('ciclo_id', cycle.id);
-      const emailResult = await sendSubmissionEmail(service, { ...cycle, ...data }, user, Number(identified || 0), Number(review || 0));
+      const emailResult = await safeFormalizationEmail('submission', () => sendSubmissionEmail(service, { ...cycle, ...data }, user, Number(identified || 0), Number(review || 0)));
+      try {
+        await service.from('email_envios_log').insert({
+          user_id:null, usuario_nome:clean(user.nome) || 'Contabilidade', email_corporativo_usado:clean(user.email),
+          email_remetente:verifiedFrom(), reply_to:clean(user.email), provider:'resend',
+          modulo_origem:'contabilidade_recebimento', documento_id:null, documento_nome:`${cycle.tipo} - ${cycle.competencia}`,
+          destinatarios:(emailResult.to || []).join('; '), cc:(emailResult.cc || []).join('; '),
+          assunto:`${cycle.tipo === 'adiantamento' ? 'Adiantamento' : 'Pagamento'} recebido para conferência`,
+          status:emailResult.status === 'enviado' ? 'enviado' : 'erro', erro:emailResult.error || null, enviado_em:new Date().toISOString(),
+        });
+      } catch (logError) { console.warn('[accounting-payroll-flow] submission email log failed', logError); }
       return sendJson(res, {
         ok: true,
         cycle: data,

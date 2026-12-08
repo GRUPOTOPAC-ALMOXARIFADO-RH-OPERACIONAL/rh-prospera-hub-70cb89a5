@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ClipboardList, Save, Printer, FileText, Loader2, RefreshCw, Send, Download } from 'lucide-react';
 import { jsPDF } from 'jspdf';
+import * as XLSX from 'xlsx';
 import { useApp } from '@/context/AppContext';
 import { supabase } from '@/integrations/supabase/client';
 import { formatCompetencia } from '@/lib/workingDays';
@@ -287,17 +288,17 @@ const ApontamentoContabilidadePage: React.FC = () => {
         setApontamentoId(null);
         const compEmps = employees.filter(e => e.companyId === companyId && e.status === 'ativo');
         const compEntries = entries.filter(e => e.companyId === companyId && e.competencia === competencia);
-        const empGO = company ? usaHE60(company.name) : false;
         const rows: ItemRow[] = compEmps.map(emp => {
           const ent = compEntries.find(e => e.employeeId === emp.id);
           const salario = Number(emp.salarioBase || 0);
           const insal = getInsalubridadeAplicavel(emp, ent, config.valorInsalubridade);
           const periculosidade = getPericulosidadeAplicavel(emp);
           const valorHora = (salario + insal + periculosidade) / 220;
-          const heExtraHoras = Number(ent?.he50 || 0);
+          const he50Horas = Number(ent?.he50 || 0);
+          const he60Horas = Number(ent?.he60 || 0);
           const he100Horas = Number(ent?.he100 || 0);
-          const he50Valor = !empGO ? round2(heExtraHoras * valorHora * 1.5) : 0;
-          const he60Valor = empGO ? round2(heExtraHoras * valorHora * 1.6) : 0;
+          const he50Valor = round2(he50Horas * valorHora * 1.5);
+          const he60Valor = round2(he60Horas * valorHora * 1.6);
           const he100Valor = round2(he100Horas * valorHora * 2);
           const faltasQtd = Number(ent?.faltasDias || 0);
           const descFalta = round2(faltasQtd * (salario / 30));
@@ -317,9 +318,9 @@ const ApontamentoContabilidadePage: React.FC = () => {
             comissao_base: baseDefault,
             comissao_percentual: pctDefault,
             comissao_valor: comissaoValor,
-            hora_extra_50_horas: empGO ? 0 : heExtraHoras,
+            hora_extra_50_horas: he50Horas,
             hora_extra_50: he50Valor,
-            hora_extra_60_horas: empGO ? heExtraHoras : 0,
+            hora_extra_60_horas: he60Horas,
             hora_extra_60: he60Valor,
             hora_extra_100_horas: he100Horas,
             hora_extra_100: he100Valor,
@@ -538,14 +539,14 @@ const ApontamentoContabilidadePage: React.FC = () => {
   const montarItensCalculadosEmpresa = (empId: string, nomeEmpresa: string): ItemRow[] => {
     const compEmps = employees.filter(e => e.companyId === empId && e.status === 'ativo');
     const compEntries = entries.filter(e => e.companyId === empId && e.competencia === competencia);
-    const empGO = usaHE60(nomeEmpresa);
     return compEmps.map(emp => {
       const ent = compEntries.find(e => e.employeeId === emp.id);
       const salario = Number(emp.salarioBase || 0);
       const insal = getInsalubridadeAplicavel(emp, ent, config.valorInsalubridade);
       const periculosidade = getPericulosidadeAplicavel(emp);
       const valorHora = (salario + insal + periculosidade) / 220;
-      const heExtraHoras = Number(ent?.he50 || 0);
+      const he50Horas = Number(ent?.he50 || 0);
+      const he60Horas = Number(ent?.he60 || 0);
       const he100Horas = Number(ent?.he100 || 0);
       const pctDefault = defaultComissaoPct(nomeEmpresa, emp.name);
       const baseDefault = Number(ent?.comissaoBase || 0);
@@ -561,10 +562,10 @@ const ApontamentoContabilidadePage: React.FC = () => {
         comissao_base: baseDefault,
         comissao_percentual: pctDefault,
         comissao_valor: temComissao ? calcComissaoValor(baseDefault, pctDefault) : 0,
-        hora_extra_50_horas: empGO ? 0 : heExtraHoras,
-        hora_extra_50: empGO ? 0 : round2(heExtraHoras * valorHora * 1.5),
-        hora_extra_60_horas: empGO ? heExtraHoras : 0,
-        hora_extra_60: empGO ? round2(heExtraHoras * valorHora * 1.6) : 0,
+        hora_extra_50_horas: he50Horas,
+        hora_extra_50: round2(he50Horas * valorHora * 1.5),
+        hora_extra_60_horas: he60Horas,
+        hora_extra_60: round2(he60Horas * valorHora * 1.6),
         hora_extra_100_horas: he100Horas,
         hora_extra_100: round2(he100Horas * valorHora * 2),
         assistencia_medica: 0,
@@ -1109,6 +1110,86 @@ const ApontamentoContabilidadePage: React.FC = () => {
     return data.publicUrl;
   };
 
+  const carregarAlteracoesSalariais = async (empresaIds: string[]) => {
+    if (!empresaIds.length) return [] as any[];
+    const { data, error } = await (supabase as any)
+      .from('alteracoes_salariais')
+      .select('id,funcionario_id,empresa_id,competencia,salario_atual,percentual,salario_solicitado,observacao,email_corpo,status,funcionarios(nome)')
+      .in('empresa_id', empresaIds)
+      .eq('competencia', competencia)
+      .eq('status', 'aguardando_folha')
+      .order('solicitado_em', { ascending: true });
+    if (error) throw error;
+    return data || [];
+  };
+
+  const montarBlocoAlteracoesSalariais = (alteracoes: any[]) => {
+    if (!alteracoes.length) return '';
+    const linhas = alteracoes.flatMap((alt) => {
+      const nome = alt.funcionarios?.nome || 'Funcionário';
+      const base = [
+        `• ${nome}`,
+        `  Salário atual: ${formatBRL(Number(alt.salario_atual || 0))}`,
+        `  Reajuste: ${Number(alt.percentual || 0).toLocaleString('pt-BR', { maximumFractionDigits: 4 })}%`,
+        `  Novo salário: ${formatBRL(Number(alt.salario_solicitado || 0))}`,
+      ];
+      if (String(alt.observacao || '').trim()) base.push(`  Observação: ${String(alt.observacao).trim()}`);
+      const corpo = String(alt.email_corpo || '');
+      if (/COMISSIONAMENTO DO VENDEDOR JERRI/i.test(corpo)) {
+        base.push(
+          '  Comissionamento Jerri:',
+          '  - Até R$ 500.000,00: 1%',
+          '  - De R$ 501.000,00 até R$ 649.999,99: 1,5%',
+          '  - A partir de R$ 650.000,00: 1,8%',
+        );
+      }
+      return base;
+    });
+    return [
+      '',
+      'ALTERAÇÕES SALARIAIS PARA PROCESSAMENTO NESTA FOLHA:',
+      ...linhas,
+      '',
+      'Observação: os salários permanecem inalterados no TOPAC RH PRO até o retorno e conferência da folha processada pela contabilidade.',
+      '',
+    ].join('\n');
+  };
+
+  /** Generates the workbook from the same in-memory rows as the accounting PDF. */
+  const gerarExcelAnexo = (grupos: Array<{ empresa: string; rows: ItemRow[] }>): Blob => {
+    const workbook = XLSX.utils.book_new();
+    grupos.forEach(({ empresa, rows }, index) => {
+      const sheet = XLSX.utils.json_to_sheet(rows.map((row) => ({
+        Funcionario: row.nome,
+        CPF: row.cpf,
+        Salario: row.salario,
+        Insalubridade: row.insalubridade,
+        Periculosidade: row.periculosidade,
+        BaseComissao: row.comissao_base,
+        PercentualComissao: row.comissao_percentual,
+        ValorComissao: row.comissao_valor,
+        HE50Horas: row.hora_extra_50_horas,
+        HE50Valor: row.hora_extra_50,
+        HE60Horas: row.hora_extra_60_horas,
+        HE60Valor: row.hora_extra_60,
+        HE100Horas: row.hora_extra_100_horas,
+        HE100Valor: row.hora_extra_100,
+        AssistenciaMedica: row.assistencia_medica,
+        FaltasDias: row.faltas_qtd,
+        DescontoFalta: row.desconto_falta,
+        DSRDias: row.dsr_qtd,
+        DescontoDSR: row.desconto_dsr,
+        Adiantamento: row.adiantamento,
+        Liquido: row.total,
+      })));
+      sheet['!cols'] = [{ wch: 36 }, { wch: 17 }, ...Array.from({ length: 19 }, () => ({ wch: 18 }))];
+      const sheetName = (empresa.replace(/[\\/?*\[\]:]/g, '').trim() || 'Empresa').slice(0, 25);
+      XLSX.utils.book_append_sheet(workbook, sheet, `${index + 1}-${sheetName}`.slice(0, 31));
+    });
+    const data = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+    return new Blob([data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  };
+
   const enviarParaContabilidade = async () => {
     if (!company) { toast.error('Selecione uma empresa'); return; }
     if (items.length === 0) { toast.error('Sem itens para enviar'); return; }
@@ -1135,16 +1216,24 @@ const ApontamentoContabilidadePage: React.FC = () => {
       toast.error(`PDF nao foi salvo na plataforma: ${e.message || 'erro desconhecido'}`);
       return;
     }
+    const alteracoesSalariais = await carregarAlteracoesSalariais([company.id]);
+    const blocoAlteracoes = montarBlocoAlteracoesSalariais(alteracoesSalariais);
+
     setEmailPdfDraft({
       to: para,
       cc,
-      subject: `Apontamento Contabilidade - ${company.name} - ${formatCompetencia(competencia)}`,
+      subject: `[TOPAC RH PRO] FECHAMENTO DA FOLHA - ${company.name} - ${formatCompetencia(competencia)}`,
+      threadKey: `folha:${company.id}:${competencia}`,
+      moduleOrigin: 'contabilidade_folha',
       body:
         `Prezados,\n\nSegue em anexo o apontamento da folha referente a ${formatCompetencia(competencia)} da empresa ${company.name}.\n\n` +
-        `Total geral: ${formatBRL(totalGeral)}\nQuantidade de funcionarios: ${items.length}\n\n` +
-        `Atenciosamente,\nRodrigo De Souza Sabino`,
-      attachmentBlob: pdfBlob,
-      attachmentName: buildApontamentoPdfName(company.name, competencia),
+        `Total geral: ${formatBRL(totalGeral)}\nQuantidade de funcionarios: ${items.length}\n` +
+        blocoAlteracoes +
+        `\nAtenciosamente,\nRodrigo De Souza Sabino`,
+      attachments: [
+        { attachmentBlob: pdfBlob, attachmentName: buildApontamentoPdfName(company.name, competencia), attachmentContentType: 'application/pdf' },
+        { attachmentBlob: gerarExcelAnexo([{ empresa: company.name, rows: items }]), attachmentName: `APONTAMENTO - ${company.name} - ${competencia}.xlsx`, attachmentContentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+      ],
       afterSend: async () => {
         await registrarAcao({
           modulo: 'contabilidade',
@@ -1188,16 +1277,22 @@ const ApontamentoContabilidadePage: React.FC = () => {
       const totalLote = round2(grupos.reduce((s, g) => s + g.items.reduce((t, r) => t + Number(r.total || 0), 0), 0));
       const qtdFuncionarios = grupos.reduce((s, g) => s + g.items.length, 0);
 
+      const alteracoesSalariais = await carregarAlteracoesSalariais(grupos.map((g) => g.company.id));
+      const blocoAlteracoes = montarBlocoAlteracoesSalariais(alteracoesSalariais);
+
       setEmailPdfDraft({
         to: para,
         cc,
         subject: `Apontamento Contabilidade - ${formatCompetencia(competencia)} - Matriz/Praia/LMT/ALQUI`,
         body:
           `Prezados,\n\nSegue em anexo o apontamento da folha referente a ${formatCompetencia(competencia)} das empresas: ${nomes}.\n\n` +
-          `Total geral do lote: ${formatBRL(totalLote)}\nQuantidade de funcionarios: ${qtdFuncionarios}\n\n` +
-          `Atenciosamente,\nRodrigo De Souza Sabino`,
-        attachmentBlob: blob,
-        attachmentName: buildApontamentoLotePdfName(grupos.map((g) => g.company.name), competencia),
+          `Total geral do lote: ${formatBRL(totalLote)}\nQuantidade de funcionarios: ${qtdFuncionarios}\n` +
+          blocoAlteracoes +
+          `\nAtenciosamente,\nRodrigo De Souza Sabino`,
+        attachments: [
+          { attachmentBlob: blob, attachmentName: buildApontamentoLotePdfName(grupos.map((g) => g.company.name), competencia), attachmentContentType: 'application/pdf' },
+          { attachmentBlob: gerarExcelAnexo(grupos.map((g) => ({ empresa: g.company.name, rows: g.items }))), attachmentName: `APONTAMENTO-LOTE-${competencia}.xlsx`, attachmentContentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+        ],
         afterSend: async () => {
           await registrarAcao({
             modulo: 'contabilidade',
@@ -1369,8 +1464,10 @@ const ApontamentoContabilidadePage: React.FC = () => {
                 <th className="px-2 py-2 text-right font-semibold border border-border">Base Com.</th>
                 <th className="px-2 py-2 text-right font-semibold border border-border">Com. %</th>
                 <th className="px-2 py-2 text-right font-semibold border border-border">Com. Valor</th>
-                <th className="px-2 py-2 text-right font-semibold border border-border">HE {heLabelPct} h</th>
-                <th className="px-2 py-2 text-right font-semibold border border-border">HE {heLabelPct}</th>
+                <th className="px-2 py-2 text-right font-semibold border border-border">HE 50% h</th>
+                <th className="px-2 py-2 text-right font-semibold border border-border">HE 50%</th>
+                <th className="px-2 py-2 text-right font-semibold border border-border">HE 60% h</th>
+                <th className="px-2 py-2 text-right font-semibold border border-border">HE 60%</th>
                 <th className="px-2 py-2 text-right font-semibold border border-border">HE 100% h</th>
                 <th className="px-2 py-2 text-right font-semibold border border-border">HE 100%</th>
                 <th className="px-2 py-2 text-right font-semibold border border-border">Assist. Méd.</th>
@@ -1413,14 +1510,15 @@ const ApontamentoContabilidadePage: React.FC = () => {
                     {formatBRL(r.comissao_valor)}
                   </td>
                   <td className="px-1 py-1 border border-border text-right">
-                    <NumberInput
-                      value={isGO ? r.hora_extra_60_horas : r.hora_extra_50_horas}
-                      onCommit={(n) => updateRow(idx, isGO ? { hora_extra_60_horas: n } : { hora_extra_50_horas: n })}
+                    <NumberInput value={r.hora_extra_50_horas} onCommit={(n) => updateRow(idx, { hora_extra_50_horas: n })}
                       className="w-14 bg-transparent border border-border rounded px-1 py-0.5 text-right text-[11px]" />
                   </td>
+                  <td className="px-1 py-1 border border-border text-right">{formatBRL(r.hora_extra_50)}</td>
                   <td className="px-1 py-1 border border-border text-right">
-                    {formatBRL(isGO ? r.hora_extra_60 : r.hora_extra_50)}
+                    <NumberInput value={r.hora_extra_60_horas} onCommit={(n) => updateRow(idx, { hora_extra_60_horas: n })}
+                      className="w-14 bg-transparent border border-border rounded px-1 py-0.5 text-right text-[11px]" />
                   </td>
+                  <td className="px-1 py-1 border border-border text-right">{formatBRL(r.hora_extra_60)}</td>
                   <td className="px-1 py-1 border border-border text-right">
                     <NumberInput value={r.hora_extra_100_horas} onCommit={(n) => updateRow(idx, { hora_extra_100_horas: n })}
                       className="w-14 bg-transparent border border-border rounded px-1 py-0.5 text-right text-[11px]" />
@@ -1451,7 +1549,7 @@ const ApontamentoContabilidadePage: React.FC = () => {
             </tbody>
             <tfoot>
               <tr className="bg-muted font-bold">
-                <td colSpan={19} className="px-2 py-2 border border-border text-right">TOTAL GERAL</td>
+                <td colSpan={21} className="px-2 py-2 border border-border text-right">TOTAL GERAL</td>
                 <td className="px-2 py-2 border border-border text-right">{formatBRL(totalGeral)}</td>
               </tr>
             </tfoot>
@@ -1460,7 +1558,7 @@ const ApontamentoContabilidadePage: React.FC = () => {
 
         <p className="text-[10px] text-muted-foreground mt-4 text-center">
           Documento para conferência da contabilidade. Não inclui VR, VT nem reembolso.
-          Total = Salário + Insalubridade + Periculosidade + Comissão Valor + HE {heLabelPct} + HE 100% − Assistência Médica − Desconto Falta − Desconto DSR − Adiantamento.
+          Total = Salário + Insalubridade + Periculosidade + Comissão Valor + HE 50% + HE 60% + HE 100% − Assistência Médica − Desconto Falta − Desconto DSR − Adiantamento.
         </p>
       </div>
       <EmailPdfModal

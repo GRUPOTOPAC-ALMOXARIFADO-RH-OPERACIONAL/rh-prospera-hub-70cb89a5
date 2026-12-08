@@ -359,6 +359,16 @@ export default function AbastecimentoPageV4() {
       const result = data as { ok?: boolean; error?: string; id?: string; duplicado?: boolean } | null;
       if (error || !result?.ok || !result.id) return toast.error(fuelErrorMessage(result?.error || error?.message));
 
+      void supabase.functions.invoke("topac-abastecimento-leitura", {
+        body: {
+          acessoId: mecanico.acesso_id,
+          autorizacaoId: current.id,
+          fotoBombaUrl,
+          fotoPainelUrl,
+          fotoReciboUrl,
+        },
+      }).catch((ocrError) => console.warn("Leitura automática ficará para conferência na plataforma:", ocrError));
+
       const station = postoAtual || postos.find(p => p.codigo === current.posto_codigo) || null;
       const vehicle = veiculos.find(v => normalizePlate(v.placa) === normalizePlate(current.placa)) || null;
       const info: ReceiptInfo = {
@@ -382,17 +392,26 @@ export default function AbastecimentoPageV4() {
       };
 
       const pdf = await gerarCupomAbastecimentoPdf(info);
-      const reciboPdfUrl = await uploadFoto("abastecimento-fotos", mecanico.acesso_id, `recibo-${info.id}`, pdf.blob);
-      await supabaseRpc.rpc("app_mecanico_vincular_recibo_pdf", {
-        p_acesso_id: mecanico.acesso_id,
-        p_abastecimento_id: info.id,
-        p_recibo_pdf_url: reciboPdfUrl,
-      });
 
+      // O abastecimento já foi concluído no banco. O recibo deve aparecer imediatamente
+      // no aparelho, mesmo se a persistência do PDF sofrer uma falha temporária de rede.
       setReceipt(info);
       setPdfCache(pdf);
       setStep("ok");
-      toast.success("Abastecimento concluído. As três fotos e o recibo foram salvos.");
+
+      try {
+        const reciboPdfUrl = await uploadFoto("abastecimento-fotos", mecanico.acesso_id, `recibo-${info.id}`, pdf.blob);
+        const { error: linkError } = await supabaseRpc.rpc("app_mecanico_vincular_recibo_pdf", {
+          p_acesso_id: mecanico.acesso_id,
+          p_abastecimento_id: info.id,
+          p_recibo_pdf_url: reciboPdfUrl,
+        });
+        if (linkError) throw new Error(linkError.message || "Falha ao vincular o comprovante.");
+        toast.success("Abastecimento concluído. As três fotos e o recibo foram salvos.");
+      } catch (persistError) {
+        console.error("Abastecimento concluído, mas o PDF não foi persistido:", persistError);
+        toast.warning("Abastecimento concluído e recibo gerado. O comprovante está disponível para visualizar ou compartilhar.");
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Não foi possível finalizar o abastecimento.");
     } finally {
@@ -501,7 +520,7 @@ export default function AbastecimentoPageV4() {
         <Button variant="outline" onClick={() => setCamRecibo(true)} disabled={loading}><ReceiptText className="h-4 w-4" /></Button>
       </div>
       <Button className="h-12 w-full" onClick={() => void finalizar()} disabled={loading}>{loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}Finalizar e gerar recibo</Button>
-      <p className="text-center text-[11px] text-muted-foreground">Não há reconhecimento nem digitação. As 3 fotos + GPS são o registro.</p>
+      <p className="text-center text-[11px] text-muted-foreground">As 3 fotos + GPS são salvos primeiro. A leitura automática acontece no servidor, sem bloquear o mecânico.</p>
     </Card>}
 
     {step === "ok" && receipt && <Card className="space-y-4 border-emerald-500/30 p-5">

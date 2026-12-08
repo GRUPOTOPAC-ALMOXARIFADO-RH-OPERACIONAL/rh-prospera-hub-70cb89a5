@@ -1,29 +1,29 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import AppSidebar from '@/components/AppSidebar';
 import AdminMobileLayout from '@/components/AdminMobileLayout';
-import AssistenteFab from '@/components/assistente/AssistenteFab';
 import EmployeeSmartEditOverlay from '@/components/EmployeeSmartEditOverlay';
 import EpiSemestralAlert from '@/components/EpiSemestralAlert';
 import ArchiveCoverDialog from '@/components/ArchiveCoverDialog';
 import FechamentoEtiquetasAddon from '@/components/FechamentoEtiquetasAddon';
 import CabinetLabelsAddon from '@/components/CabinetLabelsAddon';
-import SupportCenter from '@/components/SupportCenter';
 import { useApp } from '@/context/AppContext';
 import { useActivityTracker } from '@/hooks/useActivityTracker';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { cn } from '@/lib/utils';
 import {
   Archive, Search, RefreshCw, X, Building2, User, FileText,
-  Bell, Moon, Menu, ChevronDown,
+  Moon, Menu, ChevronDown, Package, Wrench,
 } from 'lucide-react';
 import AguardandoAcesso from '@/components/AguardandoAcesso';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import StableLoading from '@/components/StableLoading';
-import ModuleSwitcher from '@/components/ModuleSwitcher';
+import AdminRequestNotifications from '@/components/admin-mobile/AdminRequestNotifications';
 import DirectorBlocked from '@/components/DirectorBlocked';
 import { isDirectorRole, isDirectorRouteAllowed } from '@/lib/directorPermissions';
 import { toast } from 'sonner';
+import { usePrivateModuleAccess } from '@/hooks/usePrivateModuleAccess';
+import { isAdminRhRestrito, isAssinaturaDigitalBlockedPath, isDashboardFinanceiroBlockedPath } from '@/lib/adminRhRestrictions';
 
 const AppLayout: React.FC = () => {
   const [collapsed, setCollapsed] = useState(false);
@@ -31,14 +31,18 @@ const AppLayout: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [archiveCoverOpen, setArchiveCoverOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
   const { session, userRole, userRoles, roleLoading, companies, employees, refreshData, refreshEntries } = useApp();
   const isMobile = useIsMobile();
   const location = useLocation();
   const navigate = useNavigate();
+  const { allowed: canViewFrota } = usePrivateModuleAccess('frota_ipva');
 
   useActivityTracker(session);
 
   const isDirector = isDirectorRole(userRoles) && !userRoles.includes('admin');
+  const restrictedRh = isAdminRhRestrito(session?.user?.email);
   const legacyRemoved = location.pathname.startsWith('/admin/faturamento') || location.pathname.startsWith('/admin/financeiro');
 
   const globalResults = useMemo(() => {
@@ -47,11 +51,11 @@ const AppLayout: React.FC = () => {
     const moduleResults = [
       ['Dashboard', '/admin'], ['Empresas', '/admin/empresas'], ['Funcionários', '/admin/funcionarios'],
       ['Pré-cadastro admissional', '/admin/pre-cadastro-admissional'], ['ASO', '/admin/aso'],
-      ['Fechamento', '/admin/fechamento'], ['EPI', '/admin/epi'],
-      ['Frota / Documentos', '/admin/documentos-ativos'], ['Almoxarifado', '/admin/almoxarifado'],
+      ['Fechamento', '/admin/fechamento'], ['Ponto dos Mecânicos', '/admin/fechamento-ponto'], ['Apontamento Inteligente', '/admin/apontamento-inteligente'], ['VR', '/admin/relatorio-vr'], ['VT', '/admin/relatorio-vt'], ['Garagem', '/admin/garagem'], ['Uniformes', '/admin/uniformes'], ['EPI', '/admin/epi'],
+      ...(canViewFrota ? [['Frota / Documentos', '/admin/documentos-ativos']] : []), ['Almoxarifado', '/admin/almoxarifado'], ['Estoque Interno', '/admin/estoque-interno'],
       ['Relatório de Abastecimento', '/admin/abastecimento-qrcode'], ['Assinatura Digital', '/admin/folha-pagamento'],
     ]
-      .filter(([label, path]) => `${label} ${path}`.toLowerCase().includes(q))
+      .filter(([label, path]) => (!restrictedRh || !isAssinaturaDigitalBlockedPath(path)) && `${label} ${path}`.toLowerCase().includes(q))
       .map(([label, path]) => ({ label, subtitle: 'Módulo', path, icon: FileText }));
 
     const companyResults = companies
@@ -65,7 +69,7 @@ const AppLayout: React.FC = () => {
       .map(e => ({ label: e.name, subtitle: `${e.cpf || 'CPF pendente'} • ${companies.find(c => c.id === e.companyId)?.name || ''}`, path: `/admin/funcionarios/${e.id}`, icon: User }));
 
     return [...moduleResults, ...companyResults, ...employeeResults].slice(0, 20);
-  }, [searchQuery, companies, employees]);
+  }, [searchQuery, companies, employees, canViewFrota, restrictedRh]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -79,6 +83,24 @@ const AppLayout: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (!userMenuOpen) return;
+    const closeOnOutside = (event: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(event.target as Node)) {
+        setUserMenuOpen(false);
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setUserMenuOpen(false);
+    };
+    window.addEventListener('mousedown', closeOnOutside);
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      window.removeEventListener('mousedown', closeOnOutside);
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [userMenuOpen]);
+
+  useEffect(() => {
     document.body.classList.add('topac-neon-body');
     return () => document.body.classList.remove('topac-neon-body');
   }, []);
@@ -86,6 +108,8 @@ const AppLayout: React.FC = () => {
   if (roleLoading) return <StableLoading label="Carregando permissão do usuário..." />;
   if (!userRole) return <AguardandoAcesso />;
   if (legacyRemoved) return <Navigate to="/admin" replace />;
+  // Protege a rota também contra URL direta, em desktop e celular.
+  if (restrictedRh && (isAssinaturaDigitalBlockedPath(location.pathname) || isDashboardFinanceiroBlockedPath(location.pathname))) return <Navigate to="/admin" replace />;
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -113,7 +137,6 @@ const AppLayout: React.FC = () => {
     return (
       <div className="topac-neon-skin min-h-screen bg-[#020609] text-zinc-100">
         <ErrorBoundary><AdminMobileLayout /></ErrorBoundary>
-        <SupportCenter />
       </div>
     );
   }
@@ -167,26 +190,69 @@ const AppLayout: React.FC = () => {
           </button>
 
           <div className="ml-auto flex h-full items-center gap-3">
-            <button className="relative grid h-9 w-9 place-items-center rounded-full text-zinc-300 transition hover:bg-white/[0.04] hover:text-white" aria-label="Notificações">
-              <Bell className="h-5 w-5" />
-              <span className="absolute right-[2px] top-[1px] grid h-[16px] min-w-[16px] place-items-center rounded-full bg-[#7c2cff] px-1 text-[9px] font-bold text-white">8</span>
-            </button>
+            {userRole === 'admin' && <AdminRequestNotifications />}
             <button className="grid h-9 w-9 place-items-center rounded-full text-zinc-300 transition hover:bg-white/[0.04] hover:text-white" aria-label="Tema escuro">
               <Moon className="h-[19px] w-[19px]" />
             </button>
 
             <div className="mx-1 h-8 w-px bg-[#25212a]" />
 
-            <div className="flex items-center gap-3 pr-1">
-              <div className="grid h-10 w-10 place-items-center rounded-full border border-[#7f2bc2] bg-[#17101e] text-[13px] font-semibold text-white">{initials}</div>
-              <div className="hidden min-w-0 xl:block">
-                <div className="max-w-[150px] truncate text-[12px] font-semibold text-white">{displayName}</div>
-                <div className="mt-0.5 text-[10px] text-zinc-500">{isDirector ? 'Diretor' : 'Administrador'}</div>
-              </div>
-              <ChevronDown className="hidden h-4 w-4 text-zinc-500 xl:block" />
-            </div>
+            <div ref={userMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setUserMenuOpen(open => !open)}
+                className={cn(
+                  'flex items-center gap-3 rounded-lg px-1.5 py-1 pr-2 transition hover:bg-white/[0.04]',
+                  userMenuOpen && 'bg-white/[0.05]',
+                )}
+                aria-expanded={userMenuOpen}
+                aria-label="Abrir visão da equipe"
+              >
+                <div className="grid h-10 w-10 place-items-center rounded-full border border-[#7f2bc2] bg-[#17101e] text-[13px] font-semibold text-white">{initials}</div>
+                <div className="hidden min-w-0 xl:block text-left">
+                  <div className="max-w-[165px] truncate text-[12px] font-semibold text-white">{displayName}</div>
+                  <div className="mt-0.5 text-[10px] text-zinc-500">{isDirector ? 'Diretor' : 'Administrador'} · visão da equipe</div>
+                </div>
+                <ChevronDown className={cn('hidden h-4 w-4 text-zinc-500 transition-transform xl:block', userMenuOpen && 'rotate-180')} />
+              </button>
 
-            <div className="ml-2"><ModuleSwitcher /></div>
+              {userMenuOpen && (
+                <div className="absolute right-0 top-[48px] z-[120] w-[560px] overflow-hidden rounded-2xl border border-[#5b2a78] bg-[#07090d] shadow-[0_32px_110px_rgba(0,0,0,.92),0_0_50px_rgba(126,34,206,.18)]">
+                  <div className="border-b border-[#211c29] bg-[#0a0c12] p-4">
+                    <div className="text-[10px] font-black uppercase tracking-[.14em] text-fuchsia-400">Visão da equipe</div>
+                    <div className="mt-1 text-base font-black text-white">Abrir a tela exatamente como a equipe utiliza</div>
+                    <div className="mt-1 text-[10px] text-zinc-500">Os módulos administrativos continuam no menu lateral. Aqui ficam somente as telas operacionais/filiais para conferência.</div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 bg-[#07090d] p-4">
+                    <button onClick={() => { sessionStorage.setItem('admin_filial_preview_codigo','topac-pg'); navigate('/filial'); setUserMenuOpen(false); }} className="flex min-h-[82px] items-center gap-3 rounded-xl border border-fuchsia-500/20 bg-[#0b0d13] p-3 text-left transition hover:border-fuchsia-400/45 hover:bg-[#14101b]">
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-fuchsia-500/20 bg-fuchsia-500/[.06] text-fuchsia-400"><Building2 className="h-5 w-5"/></span>
+                      <span><strong className="block text-xs text-white">Filial Praia Grande</strong><span className="mt-1 block text-[10px] text-zinc-500">Ver o portal da unidade</span></span>
+                    </button>
+
+                    <button onClick={() => { sessionStorage.setItem('admin_filial_preview_codigo','topac-gyn'); navigate('/filial'); setUserMenuOpen(false); }} className="flex min-h-[82px] items-center gap-3 rounded-xl border border-fuchsia-500/20 bg-[#0b0d13] p-3 text-left transition hover:border-fuchsia-400/45 hover:bg-[#14101b]">
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-fuchsia-500/20 bg-fuchsia-500/[.06] text-fuchsia-400"><Building2 className="h-5 w-5"/></span>
+                      <span><strong className="block text-xs text-white">Filial Goiânia</strong><span className="mt-1 block text-[10px] text-zinc-500">Ver o portal da unidade</span></span>
+                    </button>
+
+                    <button onClick={() => { navigate('/almoxarifado'); setUserMenuOpen(false); }} className="flex min-h-[82px] items-center gap-3 rounded-xl border border-fuchsia-500/20 bg-[#0b0d13] p-3 text-left transition hover:border-fuchsia-400/45 hover:bg-[#14101b]">
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-fuchsia-500/20 bg-fuchsia-500/[.06] text-fuchsia-400"><Package className="h-5 w-5"/></span>
+                      <span><strong className="block text-xs text-white">Equipe do Almoxarifado</strong><span className="mt-1 block text-[10px] text-zinc-500">Tela operacional do usuário</span></span>
+                    </button>
+
+                    <button onClick={() => { navigate('/operacional'); setUserMenuOpen(false); }} className="flex min-h-[82px] items-center gap-3 rounded-xl border border-fuchsia-500/20 bg-[#0b0d13] p-3 text-left transition hover:border-fuchsia-400/45 hover:bg-[#14101b]">
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-fuchsia-500/20 bg-fuchsia-500/[.06] text-fuchsia-400"><Wrench className="h-5 w-5"/></span>
+                      <span><strong className="block text-xs text-white">Equipe Operacional</strong><span className="mt-1 block text-[10px] text-zinc-500">Tela compartilhada da operação</span></span>
+                    </button>
+
+                    <button onClick={() => { navigate('/campo'); setUserMenuOpen(false); }} className="flex min-h-[82px] items-center gap-3 rounded-xl border border-fuchsia-500/20 bg-[#0b0d13] p-3 text-left transition hover:border-fuchsia-400/45 hover:bg-[#14101b]">
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-fuchsia-500/20 bg-fuchsia-500/[.06] text-fuchsia-400"><User className="h-5 w-5"/></span>
+                      <span><strong className="block text-xs text-white">Equipe de Campo</strong><span className="mt-1 block text-[10px] text-zinc-500">Visão do técnico em campo</span></span>
+                    </button>
+
+                  </div>
+                </div>
+              )}            </div>
 
             <button
               onClick={handleRefresh}
@@ -249,10 +315,8 @@ const AppLayout: React.FC = () => {
 
       <FechamentoEtiquetasAddon />
       <CabinetLabelsAddon />
-      <SupportCenter />
       <ArchiveCoverDialog open={archiveCoverOpen} onOpenChange={setArchiveCoverOpen} />
       <EmployeeSmartEditOverlay />
-      <AssistenteFab />
     </div>
   );
 };

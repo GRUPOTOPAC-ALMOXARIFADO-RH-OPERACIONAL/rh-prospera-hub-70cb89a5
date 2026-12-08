@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Bus, CheckCircle2, Eye, Pencil, Printer, Save, Settings2 } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Bus, CheckCircle2, Eye, Pencil, Printer, Save, Settings2, ClipboardCheck, FileSpreadsheet, ExternalLink } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -8,9 +9,14 @@ import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { getWorkingDays } from '@/lib/workingDays';
-import { buildVTReportRows, getPreviousCompetencia, sumBenefitRows, type BenefitReportRow } from '@/lib/benefitReports';
+import { buildVTReportRows, getVRAdmissionCalculation, getPreviousCompetencia, mergeBenefitGenerationSnapshot, sumBenefitRows, type BenefitReportRow } from '@/lib/benefitReports';
 import { formatCurrency } from '@/lib/calculations';
 import { useRecibosCorrecoes } from '@/hooks/useRecibosCorrecoes';
+import { useBenefitMedicalLeaves } from '@/hooks/useBenefitMedicalLeaves';
+import { useOperatorIdentity } from '@/hooks/useOperatorIdentity';
+import { registrarAcao } from '@/lib/acoesLog';
+import ConsolidadoBeneficiosPage from '@/pages/ConsolidadoBeneficiosPage';
+import BenefitMedicalReview from '@/components/BenefitMedicalReview';
 import ReciboCorrecaoModal from '@/components/ReciboCorrecaoModal';
 import { sha256Browser } from '@/lib/payrollDocuments';
 import { buildVTPackagePdfBlob, buildVTReceiptPdfBlob, type VTPackageBlock } from '@/lib/vtPackagePdf';
@@ -40,8 +46,13 @@ const safeFile = (value: string) => value
 const RelatorioVTPage: React.FC = () => {
   const { companies, employees, entries, getOrCreateEntries, session } = useApp();
   const correcoes = useRecibosCorrecoes({ tipo: 'vt' });
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const [competencia, setCompetencia] = useState(new Date().toISOString().slice(0, 7));
+  const medical = useBenefitMedicalLeaves(competencia);
+  const operador = useOperatorIdentity();
+  const [showConsolidado, setShowConsolidado] = useState(false);
   const [diasPagos, setDiasPagos] = useState(String(getWorkingDays(new Date().toISOString().slice(0, 7))));
   const [dataPagamento, setDataPagamento] = useState('');
   const [selectionMode, setSelectionMode] = useState<'all' | 'selected'>('all');
@@ -50,6 +61,15 @@ const RelatorioVTPage: React.FC = () => {
   const [generating, setGenerating] = useState(false);
   const [editing, setEditing] = useState<{ block: VTPackageBlock; row: BenefitReportRow } | null>(null);
   const [adjustEmployeeKey, setAdjustEmployeeKey] = useState('');
+  const [individualCompanyId, setIndividualCompanyId] = useState(searchParams.get('empresa') || '');
+  const [individualEmployeeId, setIndividualEmployeeId] = useState(searchParams.get('funcionario') || '');
+  const [individualPaymentDate, setIndividualPaymentDate] = useState('');
+  const [individualGenerating, setIndividualGenerating] = useState(false);
+  const [individualReceiptUrl, setIndividualReceiptUrl] = useState('');
+  const individualEmployees = employees.filter(employee => employee.companyId === individualCompanyId &&
+    employee.status === 'ativo' && employee.categoria === 'operacional' &&
+    employee.vtAtivo && !isSignatureExcluded(employee)).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  const individualEmployee = employees.find(employee => employee.id === individualEmployeeId);
 
   const selectedCompanyIds = useMemo(() => {
     if (selectionMode === 'all') return companies.map(company => company.id);
@@ -67,7 +87,8 @@ const RelatorioVTPage: React.FC = () => {
   const toggleCompany = (id: string) => {
     setSelectedCompanies(prev => {
       const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
     setGeneratedBlocks([]);
@@ -88,6 +109,17 @@ const RelatorioVTPage: React.FC = () => {
     } as BenefitReportRow;
   };
 
+  const individualAdmission = individualEmployee ? getVRAdmissionCalculation(individualEmployee, competencia) : null;
+  const individualPreviewBase = individualEmployee && individualAdmission?.eligible
+    ? buildVTReportRows([individualEmployee],
+        entries.filter(entry => entry.companyId === individualEmployee.companyId &&
+          (entry.competencia === competencia || entry.competencia === getPreviousCompetencia(competencia))),
+        Math.max(0, Number(diasPagos || 0)), competencia, medical.atestados)[0]
+    : null;
+  const individualPreview = individualPreviewBase && individualEmployee
+    ? applyCorrection(individualPreviewBase, individualEmployee.companyId)
+    : null;
+
   const buildBlocks = (companyIds: string[], entryPool: any[]) => {
     const days = Math.max(0, Number(diasPagos || 0));
     return companyIds
@@ -104,7 +136,7 @@ const RelatorioVTPage: React.FC = () => {
         const previous = getPreviousCompetencia(competencia);
         const companyEntries = entryPool.filter(entry => entry.companyId === company.id
           && (entry.competencia === competencia || entry.competencia === previous));
-        const rows = buildVTReportRows(companyEmployees, companyEntries, days, competencia)
+        const rows = buildVTReportRows(companyEmployees, companyEntries, days, competencia, medical.atestados)
           .map(row => applyCorrection(row, company.id));
         return { company, rows } as VTPackageBlock;
       });
@@ -118,6 +150,8 @@ const RelatorioVTPage: React.FC = () => {
       valor_diario: row.valorDiario,
       dias_previstos: row.diasPrevistos,
       dias_descontados: row.diasDescontados,
+      dias_atestado: row.diasAtestado || 0,
+      pendencia_conferencia: row.pendenciaConferencia || false,
       dias_finais: row.diasFinais,
       valor_total: row.valorTotal,
       motivo: row.motivo || null,
@@ -138,6 +172,7 @@ const RelatorioVTPage: React.FC = () => {
       updated_at: new Date().toISOString(),
     }, { onConflict: 'tipo,company_id,competencia' });
     if (error) throw error;
+    await registrarAcao({ modulo: 'beneficios_vt', entidade: 'benefit_generation', entidadeId: block.company.id, acao: 'gerou', observacao: `Competência ${competencia}; geração por ${operador.nome || 'usuário autenticado'}` }, { userId: session?.user?.id, userEmail: session?.user?.email, funcionarioNome: operador.nome, cpf: operador.cpf, origem: 'admin' });
   };
 
   const syncPayrollDocument = async (block: VTPackageBlock, row: BenefitReportRow, actorId: string) => {
@@ -146,6 +181,7 @@ const RelatorioVTPage: React.FC = () => {
       competencia,
       diasPagos: Math.max(0, Number(diasPagos || 0)),
       dataPagamento: effectivePaymentDate,
+      operador,
     });
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const hash = await sha256Browser(bytes);
@@ -240,12 +276,98 @@ const RelatorioVTPage: React.FC = () => {
     return true;
   };
 
+  const handleIndividualGenerate = async () => {
+    if (!session?.user?.id) return toast.error('Sessão administrativa expirada. Entre novamente.');
+    if (!individualEmployee || individualEmployee.companyId !== individualCompanyId ||
+        !individualEmployees.some(employee => employee.id === individualEmployee.id))
+      return toast.error('Selecione um funcionário ativo com VT habilitado.');
+    const days = Number(diasPagos);
+    if (!competencia || !Number.isInteger(days) || days <= 0) return toast.error('Informe competência e dias pagos válidos.');
+    if (operador.loading || !operador.nome?.trim()) return toast.error('Informe o nome completo do operador no cadastro administrativo.');
+    if (medical.loading || medical.error) return toast.error(medical.error || 'Consultando atestados.');
+    if ((medical.pendentesPorFuncionario[individualEmployee.id] || 0) > 0)
+      return toast.error('Revise os atestados do funcionário antes da emissão.');
+    setIndividualGenerating(true);
+    try {
+      const company = companies.find(item => item.id === individualCompanyId);
+      if (!company) throw new Error('Empresa não encontrada.');
+      const previous = getPreviousCompetencia(competencia);
+      const pool = [...entries];
+      for (const period of [competencia, previous].filter(Boolean)) {
+        for (const item of getOrCreateEntries(company.id, period)) {
+          if (!pool.some(existing => existing.employeeId === item.employeeId && existing.competencia === item.competencia)) pool.push(item);
+        }
+      }
+      const employeeEntries = pool.filter(entry => entry.companyId === company.id &&
+        (entry.competencia === competencia || entry.competencia === previous));
+      const raw = buildVTReportRows([individualEmployee], employeeEntries, days, competencia, medical.atestados)[0];
+      if (!raw) throw new Error('Não foi possível calcular o VT para esta competência.');
+      if (raw.diasPrevistos === 0) return toast.info('Nenhum dia útil restante para VT nesta competência.');
+      if (raw.pendenciaConferencia) throw new Error('Há faltas sem conferência no ponto.');
+      const row = applyCorrection(raw, company.id);
+      const snapshotRow = {
+        employee_id: row.emp.id, employee_name: row.emp.name, cargo: row.emp.cargo,
+        valor_diario: row.valorDiario, dias_previstos: row.diasPrevistos,
+        dias_descontados: row.diasDescontados, dias_atestado: row.diasAtestado || 0,
+        pendencia_conferencia: false, dias_finais: row.diasFinais,
+        valor_total: row.valorTotal, motivo: row.motivo || null,
+        correcao_motivo: row.correcaoMotivo || null,
+        correcao_observacao: row.correcaoObservacao || null,
+        data_pagamento_individual: (row as any).dataPagamentoCorrecao || individualPaymentDate || null,
+      };
+      const { data: existing, error: readError } = await (supabase as any).from('benefit_generations')
+        .select('id,report_snapshot').eq('tipo', 'vt').eq('company_id', company.id)
+        .eq('competencia', competencia).maybeSingle();
+      if (readError) throw readError;
+      const snapshot = mergeBenefitGenerationSnapshot(existing?.report_snapshot || [], snapshotRow);
+      const total = Math.round(snapshot.reduce((sum: number, item: any) => sum + Number(item.valor_total || 0), 0) * 100) / 100;
+      const now = new Date().toISOString();
+      const payload = { report_snapshot: snapshot, total, generated_by: session.user.id, updated_at: now };
+      if (existing?.id) {
+        const { error } = await (supabase as any).from('benefit_generations').update(payload).eq('id', existing.id);
+        if (error) throw error;
+      } else {
+        const { error } = await (supabase as any).from('benefit_generations').insert({
+          ...payload, tipo: 'vt', company_id: company.id, competencia,
+          dias_pagos: days, data_pagamento: individualPaymentDate || null, generated_at: now,
+        });
+        if (error) throw error;
+      }
+      const block: VTPackageBlock = { company, rows: [row] };
+      const { data: enabled, error: enabledError } = await (supabase as any)
+        .rpc('payroll_company_enabled', { p_company_id: company.id });
+      if (enabledError) throw enabledError;
+      if (enabled) await syncPayrollDocument(block, row, session.user.id);
+      // Usar a mesma Ficha Individual de Benefícios do VR para prévia,
+      // impressão, download e e-mail, sem alterar o template existente.
+      const params = new URLSearchParams({
+        formato: 'vt', competencia, empresas: company.id,
+        funcionarios: individualEmployee.id, diasUteis: String(days),
+      });
+      if (individualPaymentDate) params.set('dataPagamento', individualPaymentDate);
+      setIndividualReceiptUrl(`/recibos-beneficio?${params.toString()}`);
+      await registrarAcao({ modulo: 'beneficios_vt', entidade: 'benefit_generation',
+        entidadeId: company.id, acao: 'gerou',
+        observacao: `Recibo individual de VT; competência ${competencia}; funcionário ${individualEmployee.name}` },
+        { userId: session.user.id, userEmail: session.user.email, funcionarioNome: operador.nome, cpf: operador.cpf, origem: 'admin' });
+      toast.success(`VT individual emitido para ${individualEmployee.name}: ${formatCurrency(row.valorTotal)}.`);
+    } catch (error: any) {
+      console.error('[vt-individual-generation]', error);
+      toast.error(`Falha ao emitir VT individual: ${error?.message || error}`);
+    } finally {
+      setIndividualGenerating(false);
+    }
+  };
+
   const handleGenerate = async () => {
     const days = Number(diasPagos || 0);
     if (!competencia) return toast.error('Selecione o mês.');
     if (!Number.isFinite(days) || days <= 0) return toast.error('Informe os dias pagos.');
     if (!selectedCompanyIds.length) return toast.error('Selecione ao menos uma empresa.');
     if (!session?.user?.id) return toast.error('Sessão administrativa expirada. Entre novamente.');
+    if (operador.loading || !operador.nome?.trim()) return toast.error('Para emitir o documento, atualize o nome completo do operador no cadastro administrativo.');
+    if (medical.loading || medical.error) return toast.error(medical.error || 'Consultando atestados.');
+    if (selectedCompanyIds.some(id => (medical.pendentesPorEmpresa[id] || 0) > 0)) return toast.error('Há atestados sem datas conferidas nas empresas selecionadas. Revise antes de gerar VT.');
 
     setGenerating(true);
     try {
@@ -265,16 +387,30 @@ const RelatorioVTPage: React.FC = () => {
       });
 
       const blocks = buildBlocks(selectedCompanyIds, entryPool);
+      if (blocks.some(b => b.rows.some(r => r.pendenciaConferencia))) throw new Error('Faltas importadas do ponto sem conferência: revise o fechamento antes de gerar VT.');
       let receiptCount = 0;
+      let signatureUnavailable = 0;
       for (const block of blocks) {
         await persistGeneration(block, session.user.id);
-        for (const row of block.rows) {
-          if (await syncPayrollDocument(block, row, session.user.id)) receiptCount += 1;
+        // Gerar VT independe da ativação jurídica do módulo de assinatura digital.
+        const { data: payrollEnabled, error: payrollStatusError } = await (supabase as any)
+          .rpc('payroll_company_enabled', { p_company_id: block.company.id });
+        if (payrollStatusError) throw payrollStatusError;
+        if (payrollEnabled) {
+          for (const row of block.rows) {
+            if (await syncPayrollDocument(block, row, session.user.id)) receiptCount += 1;
+          }
+        } else {
+          signatureUnavailable += block.rows.length;
         }
       }
       setGeneratedBlocks(blocks);
       setAdjustEmployeeKey('');
-      toast.success(`VT gerado e salvo internamente. ${blocks.length} empresa(s), ${blocks.reduce((n, b) => n + b.rows.length, 0)} recibo(s). ${receiptCount} documento(s) sincronizado(s) para assinatura.`);
+      if (signatureUnavailable) {
+        toast.warning(`VT gerado e salvo internamente. ${blocks.length} empresa(s), ${blocks.reduce((n, b) => n + b.rows.length, 0)} recibo(s). Assinatura Digital desativada para ${signatureUnavailable} recibo(s); ${receiptCount} documento(s) sincronizado(s) nas empresas habilitadas.`);
+      } else {
+        toast.success(`VT gerado e salvo internamente. ${blocks.length} empresa(s), ${blocks.reduce((n, b) => n + b.rows.length, 0)} recibo(s). ${receiptCount} documento(s) sincronizado(s) para assinatura.`);
+      }
     } catch (error: any) {
       console.error('[vt-unified-generation]', error);
       toast.error(`Não foi possível gerar o VT: ${error?.message || error}`);
@@ -287,6 +423,7 @@ const RelatorioVTPage: React.FC = () => {
     competencia,
     diasPagos: Math.max(0, Number(diasPagos || 0)),
     dataPagamento: dataPagamento || '',
+      operador,
   });
 
   const handlePreview = () => {
@@ -317,6 +454,30 @@ const RelatorioVTPage: React.FC = () => {
   const handleSave = () => {
     if (!generatedBlocks.length) return toast.error('Gere o VT primeiro.');
     downloadPdfBlob(getPackageBlob(), buildPdfFileName('VT', 'Relatorio e Recibos', competenciaPdfPart(competencia)));
+  };
+
+  const handlePrintReportOnly = () => {
+    if (!generatedBlocks.length) return toast.error('Gere o VT primeiro.');
+    const ids = generatedBlocks.map(block => block.company.id);
+    const params = new URLSearchParams({
+      empresas: ids.join(','),
+      competencia,
+      diasUteis: String(Math.max(0, Number(diasPagos || 0))),
+    });
+    navigate(`/relatorio-vt-impressao?${params.toString()}`);
+  };
+
+  const handlePrintReceiptsOnly = () => {
+    if (!generatedBlocks.length) return toast.error('Gere o VT primeiro.');
+    const ids = generatedBlocks.map(block => block.company.id);
+    const params = new URLSearchParams({
+      formato: 'vt',
+      competencia,
+      empresas: ids.join(','),
+      diasUteis: String(Math.max(0, Number(diasPagos || 0))),
+    });
+    if (dataPagamento) params.set('dataPagamento', dataPagamento);
+    window.open(`/recibos-beneficio?${params.toString()}`, '_blank');
   };
 
   const handleCorrectionSave = async (payload: any) => {
@@ -360,6 +521,80 @@ const RelatorioVTPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      <section aria-label="Conferência integrada de VT" className="rounded-xl border border-violet-400/30 bg-violet-500/5 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold">Recibos e conferência de VT</p>
+            <p className="text-xs text-muted-foreground">
+              Atestados e faltas cruzados com o fechamento de {getPreviousCompetencia(competencia)}.
+              {' '}{medical.loading ? 'Verificando documentos...' :
+                medical.error ? 'Falha ao conferir os documentos médicos.' :
+                medical.documentosPendentes > 0 ? `${medical.documentosPendentes} documento(s) sem período comprovado — exigem validação antes do pagamento.` :
+                `Documentos médicos identificados: ${medical.documentosEmDias} com duração em dias, ${medical.documentosEmHoras} em horas, ${medical.documentosSemDuracao} sem duração explícita; ${medical.documentosContabilidade} referência(s) na contabilidade.`}
+            </p>
+          </div>
+          <button type="button" aria-expanded={showConsolidado}
+            className="flex min-h-16 min-w-44 flex-col items-center justify-center rounded-xl border border-amber-400/60 bg-amber-400/10 px-4 py-2 text-sm font-bold text-amber-300 hover:bg-amber-400/20"
+            onClick={() => setShowConsolidado(v => !v)}>
+            <FileSpreadsheet className="mb-1 h-5 w-5" />
+            {showConsolidado ? 'Ocultar' : 'Ver'} consolidado VT
+          </button>
+        </div>
+      </section>
+      <BenefitMedicalReview tipo="vt" competencia={competencia} />
+      <section id="emissao-individual-vt" className="rounded-2xl border border-purple-500/25 bg-card p-4 space-y-4">
+        <div>
+          <h2 className="font-semibold">EMISSÃO INDIVIDUAL DE VT</h2>
+          <p className="text-xs text-muted-foreground">Emite apenas o funcionário escolhido, sem substituir o consolidado. Utiliza a competência e os dias pagos selecionados abaixo.</p>
+        </div>
+        <div className="grid gap-3 md:grid-cols-3">
+          <label className="space-y-1 text-xs text-muted-foreground">Empresa
+            <select className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm" value={individualCompanyId}
+              onChange={event => { setIndividualCompanyId(event.target.value); setIndividualEmployeeId(''); setIndividualReceiptUrl(''); }}>
+              <option value="">Selecione</option>
+              {companies.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}
+            </select>
+          </label>
+          <label className="space-y-1 text-xs text-muted-foreground">Funcionário
+            <select className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm" value={individualEmployeeId}
+              disabled={!individualCompanyId} onChange={event => { setIndividualEmployeeId(event.target.value); setIndividualReceiptUrl(''); }}>
+              <option value="">Selecione</option>
+              {individualEmployees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
+            </select>
+          </label>
+          <label className="space-y-1 text-xs text-muted-foreground">Data de pagamento
+            <Input type="date" value={individualPaymentDate} onChange={event => { setIndividualPaymentDate(event.target.value); setIndividualReceiptUrl(''); }} />
+          </label>
+        </div>
+        {individualEmployee && <div className="grid gap-3 sm:grid-cols-3">
+          <div className="rounded-lg border border-border/70 p-3">
+            <p className="text-xs text-muted-foreground">Data de admissão</p>
+            <p className="font-semibold">{individualEmployee.dataAdmissao || '—'}</p>
+          </div>
+          <div className="rounded-lg border border-border/70 p-3">
+            <p className="text-xs text-muted-foreground">Dias de VT calculados</p>
+            <p className="font-semibold">{individualPreview?.diasFinais ?? '—'}</p>
+          </div>
+          <div className="rounded-lg border border-border/70 p-3">
+            <p className="text-xs text-muted-foreground">Total proporcional de VT</p>
+            <p className="font-semibold">{formatCurrency(individualPreview?.valorTotal || 0)}</p>
+          </div>
+        </div>}
+        {individualAdmission?.tipoCalculo === 'PROPORCIONAL_ADMISSAO' &&
+          <p className="text-xs text-muted-foreground">Cálculo proporcional por admissão: de {individualAdmission.periodoInicio} a {individualAdmission.periodoFim} (somente dias úteis).</p>}
+        {individualAdmission?.eligible === false &&
+          <p className="text-xs text-amber-500">Admissão posterior à competência selecionada.</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={handleIndividualGenerate} disabled={individualGenerating || !individualEmployeeId || individualAdmission?.eligible === false}>
+            {individualGenerating ? 'EMITINDO...' : 'EMITIR RECIBO INDIVIDUAL'}
+          </Button>
+          {individualReceiptUrl && <Button variant="outline" onClick={() => window.open(individualReceiptUrl, '_blank', 'noopener,noreferrer')}>
+            <ExternalLink className="mr-2 h-4 w-4" />ABRIR RECIBO INDIVIDUAL
+          </Button>}
+        </div>
+      </section>
+      {showConsolidado && <ConsolidadoBeneficiosPage key={`vt-${competencia}`} tipo="vt" embutido competenciaInicial={competencia} />}
 
       <div className="card-premium p-5 space-y-4">
         <div className="grid gap-3 md:grid-cols-4">
@@ -413,9 +648,11 @@ const RelatorioVTPage: React.FC = () => {
               <p className="text-xs text-muted-foreground mt-1">Relatório e recibos estão prontos. Os recibos já foram enviados ao fluxo de Assinatura Digital; o Histórico só recebe depois da assinatura.</p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" onClick={handlePreview}><Eye className="w-4 h-4 mr-2" />Visualizar</Button>
-              <Button variant="outline" onClick={handlePrint}><Printer className="w-4 h-4 mr-2" />Imprimir</Button>
-              <Button onClick={handleSave}><Save className="w-4 h-4 mr-2" />Salvar PDF</Button>
+              <Button variant="outline" onClick={handlePreview}><Eye className="w-4 h-4 mr-2" />Visualizar tudo</Button>
+              <Button variant="outline" onClick={handlePrintReportOnly}><Printer className="w-4 h-4 mr-2" />Só relatório</Button>
+              <Button variant="outline" onClick={handlePrintReceiptsOnly}><Printer className="w-4 h-4 mr-2" />Só recibos</Button>
+              <Button variant="outline" onClick={handlePrint}><Printer className="w-4 h-4 mr-2" />Imprimir tudo</Button>
+              <Button onClick={handleSave}><Save className="w-4 h-4 mr-2" />Salvar PDF completo</Button>
             </div>
           </div>
 

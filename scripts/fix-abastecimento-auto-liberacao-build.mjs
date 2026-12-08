@@ -13,32 +13,6 @@ const replaceOnce = (file, oldText, newText, label, marker = newText) => {
   console.log(`[abastecimento-auto] ${label}`);
 };
 
-const mechanicFile = 'src/app-mecanico/pages/AbastecimentoPageV4.tsx';
-
-replaceOnce(
-  mechanicFile,
-  `  const abrirWhatsApp = (phone: string, auth = autorizacao, station = postoAtual) => {\n    if (!auth) return;\n    window.open(\`https://wa.me/\${phone}?text=\${encodeURIComponent(buildWhatsAppText(auth, station))}\`, "_blank", "noopener,noreferrer");\n  };`,
-  `  const liberarAposWhatsApp = async (auth: Authorization) => {\n    const { data, error } = await supabaseRpc.rpc("app_mecanico_liberar_abastecimento_apos_whatsapp", {\n      p_acesso_id: mecanico.acesso_id,\n      p_autorizacao_id: auth.id,\n    });\n    const result = data as StatusResult | null;\n    if (error || !result?.ok || !result.authorization) {\n      toast.error("Solicitação enviada, mas não foi possível confirmar a liberação. Tente novamente.");\n      return null;\n    }\n    const current = result.authorization;\n    setAutorizacao(current);\n    if (current.status === "autorizado") setStep(chooseAuthorizedStep());\n    return current;\n  };\n\n  const abrirWhatsApp = async (phone: string, auth = autorizacao, station = postoAtual) => {\n    if (!auth) return;\n    const popup = window.open(\`https://wa.me/\${phone}?text=\${encodeURIComponent(buildWhatsAppText(auth, station))}\`, "_blank", "noopener,noreferrer");\n    if (!popup) {\n      toast.error("Não foi possível abrir o WhatsApp. Tente novamente.");\n      return;\n    }\n    await liberarAposWhatsApp(auth);\n  };`,
-  'WhatsApp passa a confirmar a liberação da própria solicitação',
-  'app_mecanico_liberar_abastecimento_apos_whatsapp',
-);
-
-replaceOnce(
-  mechanicFile,
-  `      if (!result.existing) {\n        WHATSAPP_RECIPIENTS.forEach(r =>\n          window.open(\`https://wa.me/\${r.phone}?text=\${encodeURIComponent(buildWhatsAppText(auth, result.posto || null))}\`, "_blank", "noopener,noreferrer")\n        );\n      }`,
-  `      if (!result.existing) {\n        let whatsappOpened = false;\n        WHATSAPP_RECIPIENTS.forEach(r => {\n          const popup = window.open(\`https://wa.me/\${r.phone}?text=\${encodeURIComponent(buildWhatsAppText(auth, result.posto || null))}\`, "_blank", "noopener,noreferrer");\n          if (popup) whatsappOpened = true;\n        });\n        if (whatsappOpened) await liberarAposWhatsApp(auth);\n      }`,
-  'solicitação nova libera somente após o handoff ao WhatsApp',
-  'if (whatsappOpened) await liberarAposWhatsApp(auth);',
-);
-
-replaceOnce(
-  mechanicFile,
-  `onClick={() => abrirWhatsApp(r.phone)}`,
-  `onClick={() => void abrirWhatsApp(r.phone)}`,
-  'botões de reenvio do WhatsApp também liberam a solicitação',
-  'onClick={() => void abrirWhatsApp(r.phone)}',
-);
-
 const adminFile = 'src/pages/admin/AppMecanicoAdminPage.tsx';
 
 replaceOnce(
@@ -71,4 +45,4 @@ replaceOnce(
   `row.status === 'autorizado' ? <Badge`,
 );
 
-console.log('[abastecimento-auto] fluxo pronto: solicitação -> WhatsApp -> liberação automática, mantendo registro no painel');
+console.log('[abastecimento-auto] fluxo pronto: solicitação criada -> liberação automática no banco; WhatsApp permanece com a mensagem original');

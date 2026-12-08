@@ -11,6 +11,11 @@ const replaceOrThrow = (text, from, to, label) => {
 
 let page = fs.readFileSync(pagePath, 'utf8');
 
+if (page.includes('topac-abastecimento-leitura')) {
+  console.log('[abastecimento-ocr] fluxo assíncrono da plataforma detectado; OCR no app não será reaplicado.');
+  process.exit(0);
+}
+
 page = replaceOrThrow(
   page,
   'import { gerarCupomAbastecimentoPdf } from "../lib/abastecimentoPdf";',

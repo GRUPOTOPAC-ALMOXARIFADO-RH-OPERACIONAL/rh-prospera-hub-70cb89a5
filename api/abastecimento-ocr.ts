@@ -1,8 +1,12 @@
 import { createWorker } from 'tesseract.js';
+import { getVercelOidcToken } from '@vercel/oidc';
 
 const MODEL = 'google/gemini-2.5-flash';
 const ALLOWED_HOST = 'djfjnxmbvjgweqzjvqtr.supabase.co';
-const ALLOWED_PATH = '/storage/v1/object/public/abastecimento-fotos/';
+const ALLOWED_PATHS = [
+  '/storage/v1/object/public/abastecimento-fotos/',
+  '/storage/v1/object/public/ponto-veiculo/',
+] as const;
 
 const send = (res: any, body: unknown, status = 200) =>
   res.status(status).setHeader('Cache-Control', 'no-store').json(body);
@@ -37,7 +41,7 @@ const safeImageUrl = (raw: unknown) => {
   if (!value) return '';
   try {
     const url = new URL(value);
-    if (url.protocol !== 'https:' || url.hostname !== ALLOWED_HOST || !url.pathname.startsWith(ALLOWED_PATH)) return '';
+    if (url.protocol !== 'https:' || url.hostname !== ALLOWED_HOST || !ALLOWED_PATHS.some(path => url.pathname.startsWith(path))) return '';
     return url.toString();
   } catch { return ''; }
 };
@@ -62,6 +66,16 @@ Extraia SOMENTE os numeros associados aos rotulos corretos:
 Nao invente digitos. Preserve as casas decimais visiveis. Ignore CNPJ, data, hora, numero da bomba e outros textos.
 Retorne SOMENTE JSON: {"ok":true,"valor":257.24,"litros":37.941,"valor_por_litro":6.780,"confianca":0.99,"motivo":"legivel"}.
 Se total e litros nao estiverem legiveis, retorne ok=false e os campos como null.`;
+
+const receiptPrompt = `Analise visualmente esta FOTO REAL de um recibo/comprovante de posto de combustivel brasileiro.
+Extraia SOMENTE os valores do abastecimento quando estiverem legiveis:
+- TOTAL / VALOR TOTAL / TOTAL A PAGAR => valor
+- LITROS / VOLUME / QUANTIDADE => litros
+- PRECO UNITARIO / PRECO POR LITRO => valor_por_litro
+- KM / QUILOMETRAGEM impresso no recibo => km (opcional)
+Nao invente digitos. Ignore CNPJ, NSU, autorizacao, data, hora, troco e outros numeros.
+Retorne SOMENTE JSON: {"ok":true,"valor":257.24,"litros":37.941,"valor_por_litro":6.780,"km":59145,"confianca":0.99,"motivo":"legivel"}.
+Se os dados do combustivel nao estiverem seguros, retorne ok=false para valor/litros/preco; ainda assim informe km quando ele estiver claramente impresso.`;
 
 const panelPrompt = `Analise visualmente esta FOTO REAL do painel de um veiculo.
 Extraia SOMENTE a quilometragem TOTAL atual do hodometro/ODO.
@@ -117,6 +131,45 @@ const parsePumpText = (text: string) => {
     }
   }
 
+  // Alguns visores/recibos perdem a virgula no OCR (ex.: 46636 => 46,636).
+  // Se a leitura decimal normal falhar, reconstrua candidatos pela escala esperada
+  // e aceite somente combinações que fecham matematicamente.
+  if (!best) {
+    const rawInts = Array.from(normalizeOcrText(text).matchAll(/\b\d{3,7}\b/g))
+      .map((m, index) => ({ raw: m[0], n: Number(m[0]), index }))
+      .filter(x => Number.isFinite(x.n));
+
+    const totalCandidates = rawInts
+      .filter(x => x.raw.length >= 3 && x.raw.length <= 6)
+      .map(x => ({ ...x, value: x.n / 100 }))
+      .filter(x => x.value >= 5 && x.value <= 10000);
+
+    const volumeCandidates = rawInts
+      .filter(x => x.raw.length >= 4 && x.raw.length <= 6)
+      .map(x => ({ ...x, value: x.n / 1000 }))
+      .filter(x => x.value >= 0.5 && x.value <= 500);
+
+    const priceCandidates = rawInts.flatMap(x => {
+      const out: Array<{ raw: string; n: number; index: number; value: number }> = [];
+      if (x.raw.length >= 3 && x.raw.length <= 5) out.push({ ...x, value: x.n / 1000 });
+      if (x.raw.length === 3 || x.raw.length === 4) out.push({ ...x, value: x.n / 100 });
+      return out;
+    }).filter(x => x.value >= 1.5 && x.value <= 30);
+
+    for (const total of totalCandidates) {
+      for (const volume of volumeCandidates) {
+        if (total.index === volume.index) continue;
+        for (const price of priceCandidates) {
+          if (price.index === total.index || price.index === volume.index) continue;
+          const error = Math.abs(total.value - volume.value * price.value) / Math.max(total.value, 1);
+          if (error <= 0.012 && (!best || error < best.error)) {
+            best = { total: total.value, volume: volume.value, price: price.value, error };
+          }
+        }
+      }
+    }
+  }
+
   if (best) {
     valor ??= best.total;
     litros ??= best.volume;
@@ -129,6 +182,13 @@ const parsePumpText = (text: string) => {
   const arithmeticError = Math.abs(valor - litros * preco) / Math.max(valor, 1);
   if (arithmeticError > 0.04) return null;
   return { valor, litros, valor_por_litro: Number(preco.toFixed(3)), confianca: best ? 0.90 : 0.82 };
+};
+
+const parseReceiptKm = (text: string) => {
+  const normalized = normalizeOcrText(text).replace(/(?<=\d)[. ](?=\d{3}\b)/g, '');
+  const labeled = normalized.match(/(?:^|\s)KM\s*[:=-]?\s*(\d[\d .]{3,9})/im);
+  const km = kmOrNull(labeled?.[1]);
+  return km ? { km, confianca: 0.94 } : null;
 };
 
 const parsePanelText = (text: string) => {
@@ -154,25 +214,45 @@ const localOcr = async (fileUrl: string, tipo: string) => {
 
   const worker = await createWorker('eng', 1, { cachePath: '/tmp/tesseract-cache' });
   try {
-    await worker.setParameters({
-      preserve_interword_spaces: '1',
-      tessedit_pageseg_mode: '6',
-    } as any);
-    const result = await worker.recognize(bytes);
-    const text = String(result?.data?.text || '');
+    const texts: string[] = [];
+    const runPass = async (psm: string, whitelist = '') => {
+      await worker.setParameters({
+        preserve_interword_spaces: '1',
+        tessedit_pageseg_mode: psm,
+        tessedit_char_whitelist: whitelist,
+      } as any);
+      const result = await worker.recognize(bytes);
+      const text = String(result?.data?.text || '');
+      if (text.trim()) texts.push(text);
+      return text;
+    };
+
+    // 1) bloco uniforme; 2) texto esparso; 3) numeros puros.
+    await runPass('6');
+    await runPass('11');
+    if (tipo !== 'painel_km') await runPass('11', '0123456789.,');
+    const combined = texts.join('\n');
+
     if (tipo === 'painel_km') {
-      const parsed = parsePanelText(text);
-      return parsed ? { ok: true, km: parsed.km, km_atual: parsed.km, confianca: parsed.confianca, motivo: 'Leitura OCR local do hodômetro.', provider: 'tesseract-local' } : { ok: false, error: 'km_nao_confirmado', motivo: 'Não foi possível confirmar o hodômetro na foto.', provider: 'tesseract-local' };
+      const parsed = parsePanelText(combined);
+      return parsed
+        ? { ok: true, km: parsed.km, km_atual: parsed.km, confianca: parsed.confianca, motivo: 'Leitura OCR local do hodômetro em múltiplas passadas.', provider: 'tesseract-local-multipass' }
+        : { ok: false, error: 'km_nao_confirmado', motivo: 'Não foi possível confirmar o hodômetro na foto.', provider: 'tesseract-local-multipass' };
     }
-    const parsed = parsePumpText(text);
-    return parsed ? { ok: true, ...parsed, motivo: 'Leitura OCR local da bomba validada pela relação valor x litros x preço.', provider: 'tesseract-local' } : { ok: false, error: 'bomba_nao_confirmada', motivo: 'Não foi possível confirmar total, litros e preço na foto.', provider: 'tesseract-local' };
+
+    const parsed = parsePumpText(combined);
+    const origem = tipo === 'recibo_posto' ? 'recibo' : 'bomba';
+    const receiptKm = tipo === 'recibo_posto' ? parseReceiptKm(combined) : null;
+    return parsed
+      ? { ok: true, ...parsed, km: receiptKm?.km ?? null, motivo: `Leitura OCR local do ${origem} validada em múltiplas passadas.`, provider: 'tesseract-local-multipass' }
+      : { ok: false, km: receiptKm?.km ?? null, error: `${origem}_nao_confirmado`, motivo: `Não foi possível confirmar total, litros e preço no ${origem}.`, provider: 'tesseract-local-multipass' };
   } finally {
     await worker.terminate();
   }
 };
 
 const gatewayOcr = async (fileUrl: string, tipo: string, token: string) => {
-  const prompt = tipo === 'painel_km' ? panelPrompt : pumpPrompt;
+  const prompt = tipo === 'painel_km' ? panelPrompt : tipo === 'recibo_posto' ? receiptPrompt : pumpPrompt;
   const response = await fetch('https://ai-gateway.vercel.sh/v1/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -187,9 +267,16 @@ const gatewayOcr = async (fileUrl: string, tipo: string, token: string) => {
     }),
   });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) return null;
+  if (!response.ok) {
+    console.error('[abastecimento-ocr] ai-gateway-falhou', {
+      status: response.status,
+      tipo,
+      erro: String(payload?.error?.message || payload?.error?.code || payload?.message || 'sem_detalhe').slice(0, 300),
+    });
+    return { ok: false, __gateway_status: response.status, __gateway_error: String(payload?.error?.message || payload?.error?.code || payload?.message || 'gateway_http').slice(0, 200) };
+  }
   const parsed = parseJson(payload?.choices?.[0]?.message?.content);
-  if (!parsed) return null;
+  if (!parsed) return { ok: false, __gateway_status: response.status, __gateway_error: 'resposta_gateway_invalida' };
 
   if (tipo === 'painel_km') {
     const km = kmOrNull(parsed.km ?? parsed.km_atual ?? parsed.odo ?? parsed.hodometro);
@@ -204,7 +291,8 @@ const gatewayOcr = async (fileUrl: string, tipo: string, token: string) => {
   if (!preco || preco < 1.5 || preco > 30) preco = valor / litros;
   const arithmeticError = Math.abs(valor - litros * preco) / Math.max(valor, 1);
   if (arithmeticError > 0.04) return null;
-  return { ok: true, valor, litros, valor_por_litro: Number(preco.toFixed(3)), confianca: Number(parsed.confianca ?? 0.95), motivo: String(parsed.motivo || 'Valor e litros identificados visualmente.'), provider: 'vercel-ai-gateway', model: MODEL };
+  const receiptKm = tipo === 'recibo_posto' ? kmOrNull(parsed.km ?? parsed.quilometragem ?? parsed.odometro) : null;
+  return { ok: true, valor, litros, valor_por_litro: Number(preco.toFixed(3)), km: receiptKm, confianca: Number(parsed.confianca ?? 0.95), motivo: String(parsed.motivo || 'Valor e litros identificados visualmente.'), provider: 'vercel-ai-gateway', model: MODEL };
 };
 
 export default async function handler(req: any, res: any) {
@@ -212,17 +300,28 @@ export default async function handler(req: any, res: any) {
   const fileUrl = safeImageUrl(req.body?.fileUrl);
   const tipo = String(req.body?.tipo || 'bomba');
   if (!fileUrl) return send(res, { ok: false, error: 'imagem_invalida' }, 400);
-  if (!['bomba', 'painel_km'].includes(tipo)) return send(res, { ok: false, error: 'tipo_invalido' }, 400);
+  if (!['bomba', 'painel_km', 'recibo_posto'].includes(tipo)) return send(res, { ok: false, error: 'tipo_invalido' }, 400);
 
   try {
-    const token = process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN || '';
+    const token = process.env.AI_GATEWAY_API_KEY || (await getVercelOidcToken()) || '';
+    console.info('[abastecimento-ocr] ai-gateway-status', { tipo, token_disponivel: Boolean(token) });
+    let gatewayDiag: any = { token_disponivel: Boolean(token), status: null, erro: null };
     if (token) {
-      const gateway = await gatewayOcr(fileUrl, tipo, token).catch(() => null);
+      const gateway = await gatewayOcr(fileUrl, tipo, token).catch((error) => ({
+        ok: false,
+        __gateway_status: 0,
+        __gateway_error: error instanceof Error ? error.message : String(error),
+      }));
       if (gateway?.ok) return send(res, gateway);
+      gatewayDiag = {
+        token_disponivel: true,
+        status: gateway?.__gateway_status ?? null,
+        erro: gateway?.__gateway_error ?? 'falha_sem_detalhe',
+      };
     }
 
     const local = await localOcr(fileUrl, tipo);
-    return send(res, local);
+    return send(res, { ...local, diagnostico_visual: gatewayDiag });
   } catch (error) {
     return send(res, { ok: false, error: 'erro_leitura_visual', detail: error instanceof Error ? error.message : String(error) }, 200);
   }

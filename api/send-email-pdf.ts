@@ -2,6 +2,8 @@ import * as net from 'node:net';
 import * as tls from 'node:tls';
 import { createDecipheriv, createHash } from 'node:crypto';
 import { createClient, type User } from '@supabase/supabase-js';
+import { fetchResendMessageId, prepareAccountingThread, saveAccountingThread } from '../src/server/accountingEmailThread.js';
+import { applyTopacEmailPolicy, DAPHINE_RH_EMAIL } from '../src/lib/emailPolicy.js';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body, null, 2), {
@@ -33,7 +35,7 @@ const PROVIDER_RAW_LIMITS: Record<string, number> = {
 };
 const DEFAULT_EMAIL_FROM = 'TOPAC RH PRO <no-reply@topacrh.pro>';
 const DEFAULT_EMAIL_REPLY_TO = 'adm.matriz@topac.com.br';
-const MANDATORY_EMAIL_CC = ['adm.matriz@topac.com.br', 'robson@topac.com.br'];
+const MANDATORY_EMAIL_CC = ['adm.matriz@topac.com.br', 'robson@topac.com.br', DAPHINE_RH_EMAIL];
 const TOPAC_DOMAIN_FALLBACK = 'topacrh.pro';
 const PDF_CONTENT_TYPE = 'application/pdf';
 
@@ -176,8 +178,13 @@ const resolveSenderContext = async (body: any, provider: string, supabase: Supab
     supabase.from('profiles').select('nome_completo,email,email_corporativo').eq('user_id', user.id).maybeSingle(),
     supabase.from('user_email_settings').select('email_corporativo,provider_type,smtp_user,smtp_pass_encrypted').eq('user_id', user.id).maybeSingle(),
   ]);
-  senderName = senderName || cleanName((profile as any)?.nome_completo);
-  corporateEmail = cleanList((settings as any)?.email_corporativo || (profile as any)?.email_corporativo || corporateEmail || (profile as any)?.email || user.email)[0] || corporateEmail;
+  // Confere o UUID autenticado e a identidade corporativa registrada no servidor.
+  const isDaphineRh = user.id === 'cee7debb-4ba5-4e69-a93e-2ff8ad0c38c6'
+    && cleanList((profile as any)?.email).includes(DAPHINE_RH_EMAIL);
+  senderName = isDaphineRh ? cleanName((profile as any)?.nome_completo) : senderName || cleanName((profile as any)?.nome_completo);
+  corporateEmail = isDaphineRh
+    ? DAPHINE_RH_EMAIL
+    : cleanList((settings as any)?.email_corporativo || (profile as any)?.email_corporativo || corporateEmail || (profile as any)?.email || user.email)[0] || corporateEmail;
   providerType = String((settings as any)?.provider_type || 'global');
   if (providerType === 'smtp_individual' && (settings as any)?.smtp_user && (settings as any)?.smtp_pass_encrypted) {
     smtpPass = decryptPassword((settings as any).smtp_pass_encrypted);
@@ -194,6 +201,7 @@ const resolveSenderContext = async (body: any, provider: string, supabase: Supab
   }
   return {
     senderUserId: user.id,
+    isDaphineRh,
     senderName: fromName,
     senderCorporateEmail: corporateEmail,
     providerType,
@@ -317,6 +325,8 @@ const buildMimeMessage = (payload: any, from: string) => {
     raw: [
       `From: ${from}`,
       ...(payload.replyTo ? [`Reply-To: ${payload.replyTo}`] : []),
+      ...(payload.threadHeaders?.['In-Reply-To'] ? [`In-Reply-To: ${payload.threadHeaders['In-Reply-To']}`] : []),
+      ...(payload.threadHeaders?.References ? [`References: ${payload.threadHeaders.References}`] : []),
       `To: ${payload.to.join(', ')}`,
       ...(payload.cc.length ? [`Cc: ${payload.cc.join(', ')}`] : []),
       `Subject: ${encodeHeader(payload.subject)}`,
@@ -404,6 +414,7 @@ const sendWithResend = async (payload: any, supabase: SupabaseServer) => {
       cc: payload.cc,
       subject: payload.subject,
       text: payload.body,
+      ...(payload.threadHeaders && Object.keys(payload.threadHeaders).length ? { headers: payload.threadHeaders } : {}),
       attachments: payload.attachments.map((attachment: ResolvedAttachment) => ({
         filename: attachment.attachmentName,
         content: attachment.attachmentBase64,
@@ -423,8 +434,8 @@ const sendWithSendGrid = async (payload: any, supabase: SupabaseServer) => {
     method: 'POST',
     headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
     body: JSON.stringify({
-      personalizations: [{ to: payload.to.map((email: string) => ({ email })), cc: payload.cc.map((email: string) => ({ email })), subject: payload.subject }],
-      from: { email: env('MAIL_FROM_EMAIL') || env('EMAIL_FROM_EMAIL') || parseEmailAddress(from), name: env('MAIL_FROM_NAME') || env('EMAIL_FROM_NAME') || parseEmailName(from) },
+      personalizations: [{ to: payload.to.map((email: string) => ({ email })), cc: payload.cc.map((email: string) => ({ email })), subject: payload.subject, ...(payload.threadHeaders && Object.keys(payload.threadHeaders).length ? { headers: payload.threadHeaders } : {}) }],
+      from: { email: env('MAIL_FROM_EMAIL') || env('EMAIL_FROM_EMAIL') || parseEmailAddress(from), name: payload.isDaphineRh ? payload.senderName : (env('MAIL_FROM_NAME') || env('EMAIL_FROM_NAME') || parseEmailName(from)) },
       reply_to: { email: parseEmailAddress(payload.replyTo || getEmailReplyTo()) },
       content: [{ type: 'text/plain', value: payload.body }],
       attachments: payload.attachments.map((attachment: ResolvedAttachment) => ({ content: attachment.attachmentBase64, filename: attachment.attachmentName, type: attachment.attachmentContentType, disposition: 'attachment' })),
@@ -478,11 +489,19 @@ export default async function handler(req: any, res?: any) {
     references = normalizeAttachmentReferences(body, user.id);
     const attachments = await resolveAttachments(supabase, references, provider);
     const attachmentNames = attachments.map((attachment) => attachment.attachmentName).join('; ');
+    const requestedSubject = String(body.subject || '').trim();
+    const threadKey = String(body.threadKey || body.thread_key || '').trim();
+    const thread = threadKey
+      ? await prepareAccountingThread(supabase, { threadKey, subject: requestedSubject })
+      : { subject: requestedSubject, headers: {}, current: null as any };
     payload = {
       to: cleanList(body.to),
       cc: cleanList([body.cc, ...MANDATORY_EMAIL_CC]),
-      subject: String(body.subject || '').trim(),
+      subject: thread.subject,
       body: String(body.body || '').trim(),
+      threadKey,
+      threadHeaders: thread.headers,
+      closeThread: body.closeThread === true || body.close_thread === true,
       ...senderContext,
       attachments,
       attachmentNames,
@@ -490,6 +509,21 @@ export default async function handler(req: any, res?: any) {
       documentName: String(body.documentName || body.documentoNome || senderContext.documentName || attachments[0]?.documentName || attachmentNames || '').trim(),
     };
     payload.cc = payload.cc.filter((email: string) => !payload.to.includes(email));
+    if (senderContext.isDaphineRh) {
+      // O servidor aplica a assinatura a partir da sessão, inclusive para chamadas diretas à API.
+      const policy = applyTopacEmailPolicy({
+        to: payload.to,
+        cc: payload.cc,
+        subject: payload.subject,
+        body: payload.body,
+        senderEmail: senderContext.senderCorporateEmail,
+        moduleOrigin: payload.moduleOrigin,
+        attachmentNames: attachments.map((item) => item.attachmentName),
+        attachmentContentTypes: attachments.map((item) => item.attachmentContentType),
+      });
+      payload.body = policy.body;
+      payload.cc = policy.cc.filter((email: string) => !payload.to.includes(email));
+    }
     if (!payload.to.length || !payload.subject || !payload.body || !payload.attachments.length) throw new EmailRequestError('dados_invalidos', 'Informe destinatário, assunto, mensagem e anexos antes de enviar.', 400);
 
     const result = provider === 'resend'
@@ -500,6 +534,20 @@ export default async function handler(req: any, res?: any) {
           ? await sendWithSendGrid(payload, supabase)
           : null;
     if (!result) throw new EmailConfigError('Envio de e-mail não configurado no servidor. Configure Resend, SMTP ou SendGrid nas variáveis de ambiente da Vercel.', ['RESEND_API_KEY', 'EMAIL_FROM'], [['RESEND_API_KEY', 'EMAIL_FROM'], ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'EMAIL_FROM'], ['SENDGRID_API_KEY', 'EMAIL_FROM']], provider);
+
+    if (payload.threadKey) {
+      const providerEmailId = result?.data?.id || result?.provider_id || null;
+      const messageId = result.provider === 'resend'
+        ? await fetchResendMessageId(env('RESEND_API_KEY'), providerEmailId)
+        : '';
+      await saveAccountingThread(supabase, {
+        threadKey: payload.threadKey,
+        subject: payload.subject,
+        providerEmailId,
+        messageId,
+        close: !!payload.closeThread,
+      });
+    }
 
     await recordEmailLog(supabase, payload, 'enviado', result.provider);
     return send({ ok: true, ...result, attachments: references.length });

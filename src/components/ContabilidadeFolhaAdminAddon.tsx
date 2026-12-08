@@ -1,8 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle, CheckCircle2, ChevronRight, Clock3, Eye, FileCheck2,
-  Loader2, MailCheck, RefreshCw, WalletCards,
+  Loader2, MailCheck, Printer, RefreshCw, RotateCcw, WalletCards,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
@@ -14,6 +14,7 @@ type Cycle = {
   id:string; empresa_id:string; competencia:string; tipo:ProcessType; status:string;
   apontamento_liberado_em?:string|null; contabilidade_recebeu_em?:string|null;
   enviado_em?:string|null; conferido_em?:string|null; observacao?:string|null;
+  rh_recebeu_em?:string|null; rh_recebeu_por?:string|null;
   email_envio_status?:string|null; email_retorno_status?:string|null;
 };
 type Doc = { id:string; ciclo_id:string; classificacao:string; status:string; payroll_document_id?:string|null };
@@ -27,6 +28,13 @@ type Summary = { ok:number; attention:number; waiting:number; locked:number };
 
 const VIEW_STATE_KEY = 'topac:view-state:v1:fechamento:principal';
 const monthLabel = (value:string) => { const [y,m] = String(value||'').split('-'); return y&&m ? `${m}/${y}` : value; };
+const currentCompetence = () => {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo', year:'numeric', month:'2-digit' })
+    .formatToParts(new Date()).reduce<Record<string,string>>((acc, part) => { acc[part.type] = part.value; return acc; }, {});
+  return `${parts.year}-${parts.month}`;
+};
+const escapeHtml = (value:unknown) => String(value ?? '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
 const statusLabel = (value:string) => ({
   aguardando_envio:'Aguardando Contabilidade',
   aguardando_apontamento:'Fechamento pendente',
@@ -48,11 +56,13 @@ const statusClass = (value:string) => value === 'conferido'
 const ContabilidadeFolhaAdminAddon: React.FC = () => {
   const [host, setHost] = useState<HTMLElement | null>(null);
   const [state, setState] = useState<AdminState | null>(null);
+  const [competence, setCompetence] = useState(currentCompetence());
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [selectedType, setSelectedType] = useState<ProcessType | null>(null);
   const [issueCycle, setIssueCycle] = useState<string | null>(null);
   const [issueText, setIssueText] = useState('');
+  const repairTriedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const mount = () => {
@@ -97,51 +107,48 @@ const ContabilidadeFolhaAdminAddon: React.FC = () => {
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const result = await api('admin_state');
-      setState({
+      const result = await api('admin_state', { competencia:competence });
+      const nextState: AdminState = {
         competence:String(result.competence||''),
         companies:result.companies||[],
         cycles:result.cycles||[],
         documents:result.documents||[],
         uploads:result.uploads||[],
-      });
+      };
+      setState(nextState);
+
+      // Autocura segura: ciclo de Pagamento já liberado, mas sem o apontamento
+      // automático gravado. Isso cobre fechamentos que ficaram pela metade em
+      // versões antigas sem bloquear a Contabilidade.
+      const missingGenerated = nextState.competence === currentCompetence() ? nextState.cycles.filter((cycle) =>
+        cycle.tipo === 'pagamento'
+        && Boolean(cycle.apontamento_liberado_em)
+        && !nextState.uploads.some((upload) => upload.ciclo_id === cycle.id && upload.origem_tipo === 'rh_apontamento')
+        && !repairTriedRef.current.has(cycle.id),
+      ) : [];
+      for (const cycle of missingGenerated) {
+        repairTriedRef.current.add(cycle.id);
+        try {
+          const token = await authToken();
+          const response = await fetch('/api/accounting-closing-flow', {
+            method:'POST',
+            headers:{ 'content-type':'application/json', authorization:`Bearer ${token}` },
+            body:JSON.stringify({ action:'finalize', empresa_id:cycle.empresa_id, competencia:cycle.competencia }),
+          });
+          const repaired = await response.json().catch(() => ({}));
+          if (response.ok && repaired?.ok) {
+            console.info('[contabilidade][repair-closing] apontamento recuperado', cycle.id);
+          }
+        } catch (repairError) {
+          console.warn('[contabilidade][repair-closing]', repairError);
+        }
+      }
     } catch (error:any) {
       if (!silent) toast.error(error?.message || 'Não foi possível carregar o fluxo da folha.');
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [api]);
-
-  const finalizeClosing = useCallback(async (empresaId:string, competencia:string) => {
-    const token = await authToken();
-    setBusy(`closing:${empresaId}`);
-    let lastError = '';
-    try {
-      for (let attempt = 0; attempt < 6; attempt++) {
-        if (attempt) await new Promise(resolve => window.setTimeout(resolve, 750));
-        const response = await fetch('/api/accounting-closing-flow', {
-          method:'POST',
-          headers:{ 'content-type':'application/json', authorization:`Bearer ${token}` },
-          body:JSON.stringify({ action:'finalize', empresa_id:empresaId, competencia }),
-        });
-        const result = await response.json().catch(() => ({}));
-        if (response.ok && result?.ok) {
-          if (result.email_status === 'enviado') toast.success('Fechamento concluído. PDF do apontamento gerado, Pagamento liberado e e-mail enviado à Contabilidade.');
-          else toast.warning(`Fechamento concluído e Pagamento liberado. O PDF foi gerado, mas o e-mail ficou pendente. ${result.email_error || ''}`.trim());
-          setSelectedType('pagamento');
-          const overviewTab = Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Visão geral') as HTMLButtonElement | undefined;
-          overviewTab?.click();
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-          return;
-        }
-        lastError = result?.message || result?.error || 'Falha ao finalizar fechamento.';
-        if (result?.error !== 'fechamento_nao_concluido') throw new Error(lastError);
-      }
-      throw new Error(lastError || 'O fechamento não foi confirmado pelo banco a tempo.');
-    } finally {
-      setBusy(null);
-    }
-  }, [authToken]);
+  }, [api, authToken, competence]);
 
   useEffect(() => { if (host) void load(); }, [host, load]);
   useEffect(() => {
@@ -150,6 +157,8 @@ const ContabilidadeFolhaAdminAddon: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [host, load]);
 
+  // Apenas melhora o rótulo visual. O fechamento chama a integração diretamente
+  // em FechamentoPage; não interceptamos cliques nem duplicamos ações por DOM.
   useEffect(() => {
     if (!host) return;
     const enhanceClosingButton = () => {
@@ -157,55 +166,19 @@ const ContabilidadeFolhaAdminAddon: React.FC = () => {
       for (const button of buttons) {
         const text = button.textContent?.trim() || '';
         if (text === 'Marcar como Fechado') {
-          const textNode = Array.from(button.childNodes).find(node => node.nodeType === Node.TEXT_NODE && node.textContent?.includes('Marcar como Fechado'));
+          const textNode = Array.from(button.childNodes).find(
+            node => node.nodeType === Node.TEXT_NODE && node.textContent?.includes('Marcar como Fechado'),
+          );
           if (textNode) textNode.textContent = ' Concluir e enviar à Contabilidade';
-          button.dataset.centralClosingButton = 'true';
-          button.title = 'Conclui o fechamento, gera o PDF do apontamento e libera o Pagamento para a Contabilidade.';
+          button.title = 'Conclui o fechamento e, depois de salvo, libera o Pagamento para a Contabilidade.';
         }
       }
     };
     const observer = new MutationObserver(() => requestAnimationFrame(enhanceClosingButton));
     observer.observe(document.body, { childList:true, subtree:true, characterData:true });
     enhanceClosingButton();
-
-    const onClick = (event:MouseEvent) => {
-      const button = (event.target as HTMLElement | null)?.closest('button') as HTMLButtonElement | null;
-      if (!button) return;
-      const text = button.textContent?.trim() || '';
-      if (button.dataset.centralClosingButton !== 'true' && !text.includes('Concluir e enviar à Contabilidade') && text !== 'Marcar como Fechado') return;
-
-      let saved:any = {};
-      try { saved = JSON.parse(window.sessionStorage.getItem(VIEW_STATE_KEY) || '{}'); } catch { saved = {}; }
-      const empresaId = String(saved?.selectedCompany || '');
-      const competencia = String(saved?.competencia || state?.competence || '');
-      if (!empresaId || !/^\d{4}-\d{2}$/.test(competencia)) {
-        event.preventDefault();
-        event.stopPropagation();
-        toast.error('Selecione a empresa e a competência antes de concluir.');
-        return;
-      }
-
-      const companyName = state?.companies.find(company => company.id === empresaId)?.nome || 'esta empresa';
-      const confirmed = window.confirm(`Concluir o fechamento de ${companyName} (${monthLabel(competencia)})?\n\nAo confirmar, o sistema vai gerar automaticamente o PDF do apontamento, liberar o card PAGAMENTO e enviar o apontamento para a Contabilidade.`);
-      if (!confirmed) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-
-      window.setTimeout(() => {
-        void finalizeClosing(empresaId, competencia)
-          .then(() => load(true))
-          .catch((error:any) => toast.error(error?.message || 'O fechamento foi salvo, mas não foi possível enviar o apontamento automaticamente.'));
-      }, 450);
-    };
-
-    document.addEventListener('click', onClick, true);
-    return () => {
-      observer.disconnect();
-      document.removeEventListener('click', onClick, true);
-    };
-  }, [host, finalizeClosing, load, state?.companies, state?.competence]);
+    return () => observer.disconnect();
+  }, [host]);
 
   const companyMap = useMemo(() => new Map((state?.companies||[]).map(company => [company.id,company])), [state?.companies]);
   const cyclesFor = useCallback((type:ProcessType) => (state?.cycles||[])
@@ -240,6 +213,21 @@ const ContabilidadeFolhaAdminAddon: React.FC = () => {
     }
   };
 
+  const ackReturn = async (cycle:Cycle) => {
+    setBusy(cycle.id);
+    try {
+      const result = await api('admin_ack_return', { ciclo_id:cycle.id });
+      toast.success(result.already_confirmed ? 'Retorno já estava marcado como recebido.' : 'Retorno da Contabilidade recebido e registrado.');
+      await load(true);
+    } catch (error:any) {
+      toast.error(error?.message === 'retorno_contabilidade_nao_encontrado'
+        ? 'Ainda não há arquivo de retorno enviado pela Contabilidade.'
+        : error?.message || 'Não foi possível confirmar o recebimento.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const markPending = async (cycle:Cycle) => {
     if (!issueText.trim()) return toast.error('Descreva a pendência.');
     setBusy(cycle.id);
@@ -268,6 +256,91 @@ const ContabilidadeFolhaAdminAddon: React.FC = () => {
     }
   };
 
+  const printCompetence = () => {
+    if (!state) return;
+    const rowsFor = (type:ProcessType) => cyclesFor(type).map(cycle => {
+      const company = companyMap.get(cycle.empresa_id);
+      const docs = (state.documents||[]).filter(doc => doc.ciclo_id === cycle.id);
+      const uploads = (state.uploads||[]).filter(upload => upload.ciclo_id === cycle.id);
+      const identified = docs.filter(doc => doc.classificacao === 'identificado').length;
+      const review = docs.filter(doc => ['revisao','erro'].includes(doc.classificacao)).length;
+      return `<tr><td>${escapeHtml(company?.nome || 'Empresa')}</td><td>${escapeHtml(statusLabel(cycle.status))}</td><td>${uploads.length}</td><td>${identified}</td><td>${review}</td></tr>`;
+    }).join('') || '<tr><td colspan="5">Nenhum registro nesta competência.</td></tr>';
+
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Fechamento ${escapeHtml(monthLabel(state.competence))}</title><style>body{font-family:Arial,sans-serif;color:#111;margin:28px}h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px}p{margin:0 0 18px;color:#555}table{width:100%;border-collapse:collapse;margin-bottom:22px}th,td{border:1px solid #ccc;padding:8px;text-align:left;font-size:12px}th{background:#f3f4f6}.meta{font-size:12px;color:#555}@page{size:A4 portrait;margin:10mm}@media print{body{margin:0}}</style></head><body><h1>Fluxo da Contabilidade</h1><p class="meta">Competência: ${escapeHtml(monthLabel(state.competence))}</p><h2>Adiantamento</h2><table><thead><tr><th>Empresa</th><th>Status</th><th>PDFs</th><th>Reconhecidos</th><th>Revisar</th></tr></thead><tbody>${rowsFor('adiantamento')}</tbody></table><h2>Pagamento</h2><table><thead><tr><th>Empresa</th><th>Status</th><th>PDFs</th><th>Reconhecidos</th><th>Revisar</th></tr></thead><tbody>${rowsFor('pagamento')}</tbody></table></body></html>`;
+
+    // Imprime em um iframe invisível. Isso evita a janela branca/pop-up bloqueada
+    // que alguns navegadores criam quando window.open é usado com noopener.
+    const frame = document.createElement('iframe');
+    frame.setAttribute('aria-hidden', 'true');
+    frame.style.position = 'fixed';
+    frame.style.right = '0';
+    frame.style.bottom = '0';
+    frame.style.width = '1px';
+    frame.style.height = '1px';
+    frame.style.opacity = '0';
+    frame.style.pointerEvents = 'none';
+    document.body.appendChild(frame);
+
+    const printWindow = frame.contentWindow;
+    const printDocument = printWindow?.document;
+    if (!printWindow || !printDocument) {
+      frame.remove();
+      return toast.error('Não foi possível preparar a impressão.');
+    }
+
+    printDocument.open();
+    printDocument.write(html);
+    printDocument.close();
+
+    const executePrint = () => {
+      try {
+        printWindow.focus();
+        printWindow.print();
+      } finally {
+        window.setTimeout(() => frame.remove(), 1500);
+      }
+    };
+    window.setTimeout(executePrint, 180);
+  };
+
+  const startRetification = async (cycle:Cycle) => {
+    const motivo = window.prompt(
+      'Descreva exatamente o que será retificado. Este texto será enviado no corpo do e-mail para a Contabilidade:',
+      '',
+    )?.trim();
+    if (!motivo) return;
+
+    setBusy(cycle.id);
+    try {
+      const token = await authToken();
+      const response = await fetch('/api/accounting-closing-flow', {
+        method:'POST',
+        headers:{ 'content-type':'application/json', authorization:`Bearer ${token}` },
+        body:JSON.stringify({
+          action:'reopen',
+          empresa_id:cycle.empresa_id,
+          competencia:cycle.competencia,
+          retificacao_motivo:motivo,
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result?.ok) throw new Error(result?.message || result?.error || 'Não foi possível abrir a retificação.');
+
+      window.sessionStorage.setItem(
+        `topac:fechamento-retificacao:${cycle.empresa_id}:${cycle.competencia}`,
+        motivo,
+      );
+      toast.success('Apontamento reaberto para retificação.');
+      await load(true);
+      openClosing(cycle);
+    } catch (error:any) {
+      toast.error(error?.message || 'Não foi possível abrir a retificação.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const openClosing = (cycle:Cycle) => {
     let current:any = {};
     try { current = JSON.parse(window.sessionStorage.getItem(VIEW_STATE_KEY) || '{}'); } catch { current = {}; }
@@ -288,9 +361,23 @@ const ContabilidadeFolhaAdminAddon: React.FC = () => {
           <h2 className="mt-1 text-xl font-black text-white">Fluxo da Contabilidade</h2>
           <p className="mt-1 text-xs text-zinc-500">Tudo fica aqui: Adiantamento para conferir e Pagamento ligado ao fechamento e ao apontamento.</p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading} className="border-[#3c2d49] bg-[#090b10] text-zinc-300">
-          {loading?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<RefreshCw className="mr-2 h-4 w-4"/>}Atualizar
-        </Button>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="min-w-[150px] text-[10px] font-bold uppercase tracking-wide text-zinc-500">
+            Competência
+            <input
+              type="month"
+              value={competence}
+              onChange={(event) => { setCompetence(event.target.value || currentCompetence()); setSelectedType(null); }}
+              className="mt-1 h-9 w-full rounded-md border border-[#3c2d49] bg-[#090b10] px-3 text-xs font-bold text-zinc-200 outline-none focus:border-violet-500"
+            />
+          </label>
+          <Button variant="outline" size="sm" onClick={printCompetence} disabled={loading || !state} className="border-[#3c2d49] bg-[#090b10] text-zinc-300">
+            <Printer className="mr-2 h-4 w-4"/>Imprimir mês
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading} className="border-[#3c2d49] bg-[#090b10] text-zinc-300">
+            {loading?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<RefreshCw className="mr-2 h-4 w-4"/>}Atualizar
+          </Button>
+        </div>
       </div>
 
       {loading && !state ? (
@@ -316,6 +403,7 @@ const ContabilidadeFolhaAdminAddon: React.FC = () => {
                   const company = companyMap.get(cycle.empresa_id);
                   const docs = (state?.documents||[]).filter(doc => doc.ciclo_id===cycle.id);
                   const uploads = (state?.uploads||[]).filter(upload => upload.ciclo_id===cycle.id);
+                  const accountingUploads = uploads.filter(upload => upload.origem_tipo!=='rh_apontamento');
                   const identified = docs.filter(doc => doc.classificacao==='identificado').length;
                   const review = docs.filter(doc => ['revisao','erro'].includes(doc.classificacao)).length;
                   const closingPending = cycle.tipo==='pagamento' && !cycle.apontamento_liberado_em;
@@ -329,12 +417,18 @@ const ContabilidadeFolhaAdminAddon: React.FC = () => {
                       <div className="mt-3 grid grid-cols-3 gap-2"><Mini label="PDFs" value={uploads.length}/><Mini label="Reconhecidos" value={identified}/><Mini label="Revisar" value={review}/></div>
                       {cycle.email_envio_status==='enviado' && <div className="mt-3 inline-flex items-center gap-2 rounded-md border border-cyan-500/20 bg-cyan-500/[.04] px-2.5 py-1.5 text-[10px] font-bold text-cyan-200"><MailCheck className="h-3.5 w-3.5"/>E-mail de recebimento enviado</div>}
                       {cycle.email_retorno_status==='enviado' && <div className="mt-2 inline-flex items-center gap-2 rounded-md border border-emerald-500/20 bg-emerald-500/[.04] px-2.5 py-1.5 text-[10px] font-bold text-emerald-200"><MailCheck className="h-3.5 w-3.5"/>E-mail de OK enviado</div>}
+                      {cycle.rh_recebeu_em && <div className="mt-2 inline-flex items-center gap-2 rounded-md border border-emerald-500/20 bg-emerald-500/[.04] px-2.5 py-1.5 text-[10px] font-bold text-emerald-200"><CheckCircle2 className="h-3.5 w-3.5"/>Retorno recebido pelo RH em {new Date(cycle.rh_recebeu_em).toLocaleString('pt-BR')}</div>}
                       {cycle.observacao && <div className="mt-3 rounded-md border border-amber-500/20 bg-amber-500/[.035] p-2.5 text-[11px] text-amber-200">{cycle.observacao}</div>}
 
-                      {uploads.length>0 && <div className="mt-3 flex flex-wrap gap-2">{uploads.slice(0,6).map(upload => <button key={upload.id} onClick={()=>void openUpload(upload)} disabled={busy===upload.id} className="inline-flex items-center gap-1.5 rounded-md border border-[#3a3044] bg-[#0a0c11] px-2.5 py-1.5 text-[10px] font-bold text-zinc-300 hover:border-violet-500/50">{busy===upload.id?<Loader2 className="h-3 w-3 animate-spin"/>:<Eye className="h-3 w-3"/>}{upload.origem_tipo==='rh_apontamento'?'Apontamento RH':(upload.arquivo_nome.length>25?`${upload.arquivo_nome.slice(0,22)}...`:upload.arquivo_nome)}</button>)}</div>}
+                      {uploads.length>0 && <div className="mt-3"><div className="mb-2 text-[10px] font-black uppercase tracking-[.14em] text-zinc-600">Histórico de arquivos do processo</div><div className="flex flex-wrap gap-2">{uploads.map(upload => <button key={upload.id} onClick={()=>void openUpload(upload)} disabled={busy===upload.id} className="inline-flex items-center gap-1.5 rounded-md border border-[#3a3044] bg-[#0a0c11] px-2.5 py-1.5 text-[10px] font-bold text-zinc-300 hover:border-violet-500/50">{busy===upload.id?<Loader2 className="h-3 w-3 animate-spin"/>:<Eye className="h-3 w-3"/>}{upload.origem_tipo==='rh_apontamento'
+  ? (/RETIFICACAO/i.test(upload.arquivo_nome || '') ? 'Retificação RH' : 'Apontamento RH')
+  : (upload.arquivo_nome.length>25?`${upload.arquivo_nome.slice(0,22)}...`:upload.arquivo_nome)}</button>)}</div></div>}
 
                       <div className="mt-4 flex flex-wrap gap-2">
+                        {accountingUploads.length>0 && !cycle.rh_recebeu_em && <Button size="sm" onClick={()=>void ackReturn(cycle)} disabled={busy===cycle.id} className="bg-cyan-600 text-white hover:bg-cyan-500">{busy===cycle.id?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<MailCheck className="mr-2 h-4 w-4"/>}Receber retorno</Button>}
+                        {cycle.rh_recebeu_em && <span className="inline-flex items-center gap-2 rounded-md border border-emerald-500/20 bg-emerald-500/[.04] px-3 py-2 text-[11px] font-bold text-emerald-300"><CheckCircle2 className="h-4 w-4"/>Recebido e mantido no histórico</span>}
                         {closingPending && cycle.tipo==='pagamento' && <Button size="sm" onClick={()=>openClosing(cycle)} className="bg-cyan-600 text-white hover:bg-cyan-500"><FileCheck2 className="mr-2 h-4 w-4"/>Abrir fechamento</Button>}
+                        {!closingPending && cycle.tipo==='pagamento' && <Button size="sm" variant="outline" onClick={()=>void startRetification(cycle)} disabled={busy===cycle.id} className="border-rose-500/30 bg-rose-500/[.04] text-rose-200 hover:bg-rose-500/[.08]"><RotateCcw className="mr-2 h-4 w-4"/>Retificar apontamento</Button>}
                         {cycle.status==='aguardando_conferencia' && <><Button size="sm" onClick={()=>void approve(cycle)} disabled={busy===cycle.id} className="bg-emerald-600 text-white hover:bg-emerald-500">{busy===cycle.id?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<CheckCircle2 className="mr-2 h-4 w-4"/>}Conferir e dar OK</Button><Button size="sm" variant="outline" onClick={()=>{setIssueCycle(cycle.id);setIssueText('');}} className="border-rose-500/30 bg-rose-500/[.04] text-rose-200"><AlertTriangle className="mr-2 h-4 w-4"/>Pendência</Button></>}
                         {cycle.status==='conferido' && <span className="inline-flex items-center gap-2 rounded-md border border-emerald-500/20 bg-emerald-500/[.04] px-3 py-2 text-[11px] font-bold text-emerald-300"><CheckCircle2 className="h-4 w-4"/>OK finalizado</span>}
                         {!closingPending && !['aguardando_conferencia','conferido'].includes(cycle.status) && <span className="inline-flex items-center gap-2 rounded-md border border-amber-500/15 px-3 py-2 text-[11px] text-amber-200"><Clock3 className="h-4 w-4"/>{cycle.tipo==='pagamento'?'Aguardando Contabilidade':'Aguardando envio da Contabilidade'}</span>}

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Clock3, Copy, ExternalLink, FileArchive, FileSignature, FileUp, Loader2, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
-import { PDFDocument } from 'pdf-lib';
+import { Clock3, Copy, Download, ExternalLink, FileArchive, FileSignature, FileUp, Loader2, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { toast } from 'sonner';
 import { useApp } from '@/context/AppContext';
 import { supabase } from '@/integrations/supabase/client';
@@ -73,7 +73,56 @@ const displayStatus = (row: any) => {
   return humanStatus(row.holerite_status || 'DOCUMENTO PENDENTE');
 };
 
+// Leitura administrativa do arquivo histórico usa o mesmo Supabase da lista na tela.
+// A pausa do portal público nunca deve bloquear documento, certificado ou comprovante
+// para o administrador; RLS de payroll-private continua exigindo perfil autorizado.
+const adminArchiveUrls = async (documentId: string, companyId: string) => {
+  if (!documentId || !companyId) throw new Error('Documento/empresa não informado.');
+  const { data: doc, error: docError } = await (supabase as any)
+    .from('payroll_documents')
+    .select('id,company_id,storage_path,extracted_data')
+    .eq('id', documentId)
+    .eq('company_id', companyId)
+    .maybeSingle();
+  if (docError) throw docError;
+  if (!doc?.storage_path) throw new Error('Documento não encontrado no arquivo administrativo.');
+
+  const [{ data: receipts, error: receiptError }, { data: signature, error: signatureError }] = await Promise.all([
+    (supabase as any).from('payroll_payment_receipts')
+      .select('storage_path')
+      .eq('document_id', doc.id)
+      .eq('company_id', companyId)
+      .eq('status', 'PAGAMENTO_CONFIRMADO')
+      .order('created_at', { ascending: false })
+      .limit(1),
+    (supabase as any).from('payroll_signatures')
+      .select('certificate_path')
+      .eq('document_id', doc.id)
+      .eq('company_id', companyId)
+      .maybeSingle(),
+  ]);
+  if (receiptError) throw receiptError;
+  if (signatureError) throw signatureError;
+
+  const linkFor = async (path?: string | null) => {
+    if (!path) return null;
+    const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(path, 900);
+    if (error || !data?.signedUrl) throw error || new Error('Não foi possível disponibilizar o arquivo.');
+    return data.signedUrl;
+  };
+  return {
+    ok: true,
+    holerite_url: await linkFor(doc.storage_path),
+    receipt_url: await linkFor(receipts?.[0]?.storage_path),
+    certificate_url: await linkFor(signature?.certificate_path),
+    document_includes_bank_proof: doc.extracted_data?.includes_bank_proof === true,
+  };
+};
+
 const apiCall = async (action: string, payload: Record<string, unknown>) => {
+  if (action === 'signed-urls') {
+    return adminArchiveUrls(String(payload.document_id || ''), String(payload.company_id || ''));
+  }
   const { data: sessionData } = await supabase.auth.getSession();
   const token = sessionData.session?.access_token;
   if (!token) throw new Error('Sessão administrativa expirada. Entre novamente.');
@@ -124,6 +173,8 @@ const PayrollPortalAdminModule: React.FC<{ companyId: string; competencia: strin
   const unifiedInput = useRef<HTMLInputElement>(null);
   const lateProofInput = useRef<HTMLInputElement>(null);
   const [lateProofTarget, setLateProofTarget] = useState<any>(null);
+  const [printingReceipts, setPrintingReceipts] = useState(false);
+  const [selectedReceiptIds, setSelectedReceiptIds] = useState<string[]>([]);
   const autoRefreshRunning = useRef(false);
 
   const load = async (silent = false) => {
@@ -171,6 +222,20 @@ const PayrollPortalAdminModule: React.FC<{ companyId: string; competencia: strin
     return year && month ? `${month}/${year}` : String(value || '');
   };
 
+  const signatureDocumentLabel = (type: unknown) => {
+    const value = String(type || '').toUpperCase();
+    const labels: Record<string, string> = {
+      HOLERITE: 'Pagamento / Holerite',
+      ADIANTAMENTO: 'Adiantamento salarial',
+      BENEFICIO_VR: 'Vale-Refeição (VR)',
+      BENEFICIO_VT: 'Vale-Transporte (VT)',
+      BENEFICIO_VR_VT: 'Vale-Refeição / Vale-Transporte (VR/VT)',
+      RECIBO_GARAGEM: 'Recibo de Garagem',
+      AVISO_FERIAS: 'Aviso de Férias',
+    };
+    return labels[value] || value.replace(/_/g, ' ').toLowerCase().replace(/(^|\\s)\\S/g, (letter) => letter.toUpperCase());
+  };
+
   const buildPortalShareMessage = async () => {
     const now = new Date();
     const hourPart = new Intl.DateTimeFormat('pt-BR', {
@@ -181,56 +246,138 @@ const PayrollPortalAdminModule: React.FC<{ companyId: string; competencia: strin
     }).formatToParts(now).find(part => part.type === 'hour')?.value;
     const hour = Number(hourPart || '12');
     const greeting = hour < 12 ? 'Bom dia' : hour < 18 ? 'Boa tarde' : 'Boa noite';
+    const companyName = company?.name || 'empresa';
 
-    const items: Array<{ order: number; label: string; competencia: string }> = [];
-    if (rows.some((row: any) => row.holerite_confirmed)) {
-      items.push({ order: 10, label: 'Pagamento', competencia });
-    }
+    type ShareDoc = {
+      document_type: string;
+      competencia: string;
+      created_at?: string | null;
+      confirmed?: boolean | null;
+      status?: string | null;
+    };
+    type PendingDoc = {
+      employee_id?: string | null;
+      employee_name?: string | null;
+      competencia?: string | null;
+      document_type?: string | null;
+      signed_at?: string | null;
+      signature_status?: string | null;
+      holerite_confirmed?: boolean | null;
+    };
+
+    let announcement: Array<{ type: string; competencia: string }> = [];
+    let pendingGroups: Array<{ type: string; competencia: string; names: string[] }> = [];
 
     try {
-      const { data, error } = await (supabase as any)
+      const { data: docsData, error: docsError } = await (supabase as any)
         .from('payroll_documents')
         .select('document_type,competencia,confirmed,is_current,status,created_at')
         .eq('company_id', companyId)
         .eq('is_current', true)
-        .in('document_type', ['ADIANTAMENTO', 'BENEFICIO_VR', 'BENEFICIO_VT', 'BENEFICIO_VR_VT', 'RECIBO_GARAGEM'])
-        .order('competencia', { ascending: false })
+        .eq('confirmed', true)
         .order('created_at', { ascending: false });
-      if (error) throw error;
+      if (docsError) throw docsError;
 
-      const docs = ((data as any[]) || []).filter(row => row?.confirmed !== false && String(row?.status || '').toUpperCase() !== 'SUBSTITUIDO');
-      const currentDocs = docs.filter(row => String(row.competencia || '') === competencia);
-      if (currentDocs.some(row => row.document_type === 'ADIANTAMENTO')) items.push({ order: 20, label: 'Adiantamento salarial', competencia });
-      if (currentDocs.some(row => row.document_type === 'RECIBO_GARAGEM')) items.push({ order: 50, label: 'Recibo de Garagem', competencia });
+      const docs = ((docsData as ShareDoc[]) || []).filter((row) =>
+        String(row?.status || '').toUpperCase() !== 'SUBSTITUIDO'
+        && row?.document_type
+        && String(row.document_type || '').toUpperCase() !== 'AVISO_FERIAS'
+        && row?.competencia
+      );
 
-      const latestByType = (types: string[]) => docs.find(row => types.includes(String(row.document_type || '')));
-      const vrDoc = latestByType(['BENEFICIO_VR', 'BENEFICIO_VR_VT']);
-      const vtDoc = latestByType(['BENEFICIO_VT', 'BENEFICIO_VR_VT']);
-      if (vrDoc) items.push({ order: 30, label: 'Vale-Refeição (VR)', competencia: String(vrDoc.competencia || competencia) });
-      if (vtDoc) items.push({ order: 40, label: 'Vale-Transporte (VT)', competencia: String(vtDoc.competencia || competencia) });
+      const latestDoc = docs[0];
+      if (latestDoc) {
+        const latestType = String(latestDoc.document_type || '');
+        const latestCompetencia = String(latestDoc.competencia || '');
+        announcement = [{ type: latestType, competencia: latestCompetencia }];
+
+        // VR e VT pertencem ao mesmo envio mensal quando são o lote mais recente.
+        if (['BENEFICIO_VR', 'BENEFICIO_VT', 'BENEFICIO_VR_VT'].includes(latestType)) {
+          const benefitTypes = new Set(['BENEFICIO_VR', 'BENEFICIO_VT', 'BENEFICIO_VR_VT']);
+          const sameBenefitCompetencia = docs
+            .filter((row) => String(row.competencia || '') === latestCompetencia && benefitTypes.has(String(row.document_type || '')))
+            .map((row) => String(row.document_type || ''));
+          const uniqueBenefitTypes = Array.from(new Set(sameBenefitCompetencia));
+          announcement = uniqueBenefitTypes.map((type) => ({ type, competencia: latestCompetencia }));
+        }
+      }
+
+      const currentKeys = new Set(announcement.map((item) => `${item.type}:${item.competencia}`));
+
+      const { data: pendingData, error: pendingError } = await (supabase as any)
+        .from('payroll_signature_status_v')
+        .select('employee_id,employee_name,competencia,document_type,signed_at,signature_status,holerite_confirmed')
+        .eq('company_id', companyId)
+        .eq('holerite_confirmed', true)
+        .order('competencia', { ascending: false });
+      if (pendingError) throw pendingError;
+
+      const { data: activeEmployees, error: activeEmployeesError } = await (supabase as any)
+        .from('funcionarios')
+        .select('id,status,ativo,data_demissao')
+        .or(`company_id.eq.${companyId},empresa_id.eq.${companyId}`);
+      if (activeEmployeesError) throw activeEmployeesError;
+
+      const eligibleEmployeeIds = new Set(
+        ((activeEmployees as any[]) || [])
+          .filter((employee) =>
+            String(employee?.status || 'ativo').toLowerCase() === 'ativo'
+            && employee?.ativo !== false
+            && !employee?.data_demissao
+          )
+          .map((employee) => String(employee.id))
+      );
+
+      const grouped = new Map<string, { type: string; competencia: string; names: Set<string> }>();
+      ((pendingData as PendingDoc[]) || []).forEach((row) => {
+        const type = String(row.document_type || '');
+        const comp = String(row.competencia || '');
+        const signed = Boolean(row.signed_at) || String(row.signature_status || '').toUpperCase() === 'ASSINADO';
+        if (!type || type.toUpperCase() === 'AVISO_FERIAS' || !comp || signed || currentKeys.has(`${type}:${comp}`)) return;
+        if (!row.employee_id || !eligibleEmployeeIds.has(String(row.employee_id))) return;
+
+        const name = String(row.employee_name || '').trim();
+        if (!name) return;
+        const key = `${type}:${comp}`;
+        const entry = grouped.get(key) || { type, competencia: comp, names: new Set<string>() };
+        entry.names.add(name);
+        grouped.set(key, entry);
+      });
+
+      pendingGroups = Array.from(grouped.values())
+        .map((item) => ({ type: item.type, competencia: item.competencia, names: Array.from(item.names).sort((a, b) => a.localeCompare(b, 'pt-BR')) }))
+        .sort((a, b) => b.competencia.localeCompare(a.competencia) || signatureDocumentLabel(a.type).localeCompare(signatureDocumentLabel(b.type), 'pt-BR'));
     } catch (error) {
       console.warn('[signature-share-message]', error);
     }
 
-    const unique = Array.from(new Map(items.map(item => [`${item.label}:${item.competencia}`, item])).values())
-      .sort((a, b) => a.order - b.order);
-    const companyName = company?.name || 'empresa';
-    const documentBlock = unique.length
-      ? unique.map(item => `• ${item.label} — competência ${formatMessageCompetencia(item.competencia)}`).join('\n')
-      : '• Documentos disponíveis para conferência e assinatura';
+    if (!announcement.length) {
+      announcement = [{ type: 'DOCUMENTOS', competencia }];
+    }
+
+    const announcementBlock = announcement
+      .map((item) => `• ${signatureDocumentLabel(item.type)} — competência ${formatMessageCompetencia(item.competencia)}`)
+      .join('\n');
+
+    const pendingBlock = pendingGroups.length
+      ? `\n\n⚠️ Ainda constam assinaturas pendentes:\n\n${pendingGroups.map((item) =>
+          `• ${signatureDocumentLabel(item.type)} — competência ${formatMessageCompetencia(item.competencia)}\n  Precisa(m) assinar: ${item.names.join(', ')}`
+        ).join('\n\n')}`
+      : '';
 
     return `${greeting}!
 
-Segue o link referente aos documentos abaixo para conferência e assinatura digital — ${companyName}:
+Pessoal, segue o link para conferência e assinatura digital — ${companyName}.
 
-${documentBlock}
+Documento deste envio:
+${announcementBlock}${pendingBlock}
 
 Acesse pelo link:
 ${portalUrl}
 
 Para entrar, utilize seu CPF, data de nascimento e os 4 últimos números do celular cadastrado.
 
-Após o acesso, confira os documentos e realize a assinatura digital. Em caso de dúvida, entre em contato no particular.`;
+Quem estiver com pendência indicada acima precisa regularizar a assinatura pelo mesmo portal. Em caso de dúvida, entre em contato no particular.`;
   };
 
   const copyPortalMessage = async () => {
@@ -484,7 +631,7 @@ Após o acesso, confira os documentos e realize a assinatura digital. Em caso de
 
   const openAdminFile = async (row: any, kind: 'holerite'|'receipt'|'certificate') => {
     try {
-      const result = await apiCall('signed-urls', { document_id: row.document_id });
+      const result = await apiCall('signed-urls', { document_id: row.document_id, company_id: companyId });
       const url = kind === 'holerite' ? result.holerite_url : kind === 'receipt' ? result.receipt_url : result.certificate_url;
       if (!url) return toast.error('Arquivo ainda não disponível.');
       window.open(url, '_blank', 'noopener,noreferrer');
@@ -502,26 +649,221 @@ Após o acesso, confira os documentos e realize a assinatura digital. Em caso de
 
   const dossier = async (row: any) => {
     if (row.signature_status !== 'ASSINADO') return toast.error('O dossiê final exige assinatura concluída.');
+    setLoading(true);
     try {
+      // Sempre usar o servidor: o antigo fluxo local exportava somente um holerite e o rotulava como dossiê completo.
       const result = await apiCall('dossier-url', { document_id: row.document_id });
-      if (!result.dossier_url) throw new Error('O servidor não retornou o dossiê completo.');
-
+      if (!result.dossier_url || !result.dossier_sha256 || !result.manifest) {
+        throw new Error('Dossiê sem evidências ou arquivo de integridade.');
+      }
       const response = await fetch(result.dossier_url, { cache: 'no-store' });
-      if (!response.ok) throw new Error(`Falha ${response.status} ao baixar o dossiê completo.`);
-      const blob = await response.blob();
-      if (!blob.size) throw new Error('O dossiê completo foi gerado vazio.');
+      if (!response.ok) throw new Error('Não foi possível baixar o dossiê completo.');
+      const pdfBytes = new Uint8Array(await response.arrayBuffer());
+      const actualHash = await sha256Browser(pdfBytes);
+      if (actualHash.toLowerCase() !== String(result.dossier_sha256).toLowerCase()) {
+        throw new Error('Integridade do dossiê divergente. Nenhum arquivo foi apresentado como conferido.');
+      }
 
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `DOSSIE_COMPLETO_${safeFile(row.employee_name || 'FUNCIONARIO')}_TODOS_OS_DOCUMENTOS.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 3000);
-      toast.success(`Dossiê completo gerado com ${Number(result.dossier_document_count || 0)} documento(s) assinado(s).`);
+      const saveFile = (blob: Blob, filename: string) => {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      };
+      const base = safeFile(row.employee_name || 'FUNCIONARIO');
+      saveFile(new Blob([pdfBytes as any], { type: 'application/pdf' }), `DOSSIE_COMPLETO_${base}.pdf`);
+      saveFile(new Blob([JSON.stringify(result.manifest, null, 2)], { type: 'application/json;charset=utf-8' }),
+        `EVIDENCIAS_DOSSIE_${base}.json`);
+      if (result.index_url) {
+        const indexResponse = await fetch(result.index_url, { cache: 'no-store' });
+        if (!indexResponse.ok) throw new Error('O índice documental não foi baixado.');
+        saveFile(await indexResponse.blob(), `INDICE_DOSSIE_${base}.pdf`);
+      }
+      const divergencias = (result.manifest.files || []).filter((file: any) => file.intact === false).length;
+      if (divergencias) toast.warning(`Dossiê exportado com ${divergencias} divergência(s) de integridade identificada(s) no manifesto.`);
+      else toast.success(`Dossiê completo, índice e manifesto baixados: ${result.dossier_document_count} documento(s) assinado(s).`);
     } catch (error: any) {
       toast.error(error?.message || 'Não foi possível gerar o dossiê completo.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const allowedPayrollCompanies = useMemo(() => companies
+    .filter((item:any) => ALLOWED_CODES.has(String(item?.codigo || '').trim().toLowerCase()) && ALLOWED_CNPJS.has(digits(item?.cnpj)))
+    .sort((a:any,b:any) => String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR')), [companies]);
+
+  const printableCurrentRows = useMemo(() => rows.filter(row =>
+    Boolean(row.document_id) && !isSignatureExcluded(
+      employees.find((employee:any) => employee.id === row.employee_id) || { cargo:row.employee_role || row.employee_cargo || '' }
+    )
+  ), [rows, employees]);
+
+  useEffect(() => {
+    const valid = new Set(printableCurrentRows.map(row => String(row.document_id)));
+    setSelectedReceiptIds(current => current.filter(id => valid.has(id)));
+  }, [printableCurrentRows.map(row => String(row.document_id)).join('|')]);
+
+  const selectedPrintableRows = useMemo(() =>
+    printableCurrentRows.filter(row => selectedReceiptIds.includes(String(row.document_id))),
+  [printableCurrentRows, selectedReceiptIds]);
+
+  const loadPrintableRows = async (targetCompanyId:string) => {
+    const { data, error } = await (supabase as any)
+      .from('payroll_admin_status_v')
+      .select('*')
+      .eq('company_id', targetCompanyId)
+      .eq('competencia', competencia)
+      .order('employee_name', { ascending:true, nullsFirst:false });
+    if (error) throw error;
+    return ((data || []) as any[]).filter(row => Boolean(row.document_id) && !isSignatureExcluded(
+      employees.find((employee:any) => employee.id === row.employee_id) || { cargo:row.employee_role || row.employee_cargo || '' }
+    ));
+  };
+
+  const appendPdfFromUrl = async (output:PDFDocument, url:string) => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('Não foi possível carregar um dos recibos para impressão.');
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const source = await PDFDocument.load(bytes, { ignoreEncryption:true, updateMetadata:false });
+    const pages = await output.copyPages(source, source.getPageIndices());
+    pages.forEach(page => output.addPage(page));
+  };
+
+  const addCompanyCover = async (output:PDFDocument, companyName:string, companyCnpj:string, printableRows:any[]) => {
+    const regular = await output.embedFont(StandardFonts.Helvetica);
+    const bold = await output.embedFont(StandardFonts.HelveticaBold);
+    const total = printableRows.reduce((sum,row) => sum + (Number(row.net_amount) || 0), 0);
+    const comp = formatMessageCompetencia(competencia);
+    const pageSize:[number,number] = [595.28, 841.89];
+    const perPage = 28;
+    const chunks:any[][] = [];
+    for (let i = 0; i < printableRows.length; i += perPage) chunks.push(printableRows.slice(i, i + perPage));
+    if (!chunks.length) chunks.push([]);
+
+    chunks.forEach((chunk, pageIndex) => {
+      const page = output.addPage(pageSize);
+      page.drawText('TOPAC RH PRO', { x:48, y:790, size:22, font:bold });
+      page.drawText(pageIndex === 0 ? 'RELATÓRIO DE PAGAMENTO — CAPA DOS RECIBOS' : 'RELATÓRIO DE PAGAMENTO — CONTINUAÇÃO', { x:48, y:752, size:14, font:bold });
+      page.drawText(String(companyName || 'EMPRESA').toUpperCase().slice(0,70), { x:48, y:715, size:17, font:bold });
+      page.drawText(`CNPJ: ${companyCnpj || '—'}`, { x:48, y:690, size:10, font:regular });
+      page.drawText(`Competência: ${comp}`, { x:48, y:672, size:10, font:regular });
+
+      if (pageIndex === 0) {
+        page.drawText('CONSOLIDADO DO PAGAMENTO', { x:48, y:625, size:13, font:bold });
+        page.drawText(`Funcionários / recibos: ${printableRows.length}`, { x:58, y:598, size:12, font:bold });
+        page.drawText(`VALOR TOTAL A PAGAR: ${currency(total)}`, { x:58, y:575, size:13, font:bold });
+      }
+
+      const listTop = pageIndex === 0 ? 530 : 625;
+      page.drawText('FUNCIONÁRIO', { x:58, y:listTop, size:9, font:bold });
+      page.drawText('VALOR A PAGAR', { x:430, y:listTop, size:9, font:bold });
+      page.drawLine({ start:{x:58,y:listTop-6}, end:{x:535,y:listTop-6}, thickness:0.5 });
+      let y = listTop - 24;
+
+      chunk.forEach((row,index) => {
+        const globalIndex = pageIndex * perPage + index + 1;
+        const name = String(row.employee_name || 'Funcionário');
+        const amount = currency(Number(row.net_amount) || 0);
+        page.drawText(`${String(globalIndex).padStart(2,'0')}. ${name}`.slice(0,67), { x:58, y, size:8.5, font:regular });
+        page.drawText(amount, { x:430, y, size:8.5, font:regular });
+        y -= 16;
+      });
+
+      const footer = pageIndex === chunks.length - 1
+        ? 'Após este relatório seguem os recibos dos funcionários listados acima.'
+        : `Continua na próxima página — ${pageIndex + 1}/${chunks.length}`;
+      page.drawText(footer, { x:48, y:55, size:8, font:regular });
+    });
+  };
+
+  const printReceiptPack = async (scope:'empresa'|'todas'|'selecionados', action:'abrir'|'salvar' = 'abrir') => {
+    setPrintingReceipts(true);
+    try {
+      if (scope === 'selecionados' && !selectedPrintableRows.length) {
+        return toast.info('Selecione pelo menos um funcionário para imprimir.');
+      }
+
+      const targets = scope === 'todas'
+        ? allowedPayrollCompanies
+        : (company ? [company] : []);
+
+      if (!targets.length) return toast.info('Nenhuma empresa disponível para impressão.');
+
+      const output = await PDFDocument.create();
+      let totalReceipts = 0;
+      let companiesIncluded = 0;
+
+      for (const target of targets) {
+        let printableRows:any[] = [];
+        if (scope === 'selecionados') {
+          printableRows = selectedPrintableRows;
+        } else if (target.id === companyId) {
+          printableRows = printableCurrentRows;
+        } else {
+          printableRows = await loadPrintableRows(target.id);
+        }
+        if (!printableRows.length) continue;
+
+        companiesIncluded += 1;
+        await addCompanyCover(output, target.name, target.cnpj, printableRows);
+
+        for (const row of printableRows) {
+          const urls = await adminArchiveUrls(String(row.document_id || ''), target.id);
+          if (urls.holerite_url) {
+            await appendPdfFromUrl(output, urls.holerite_url);
+            totalReceipts += 1;
+          }
+        }
+      }
+
+      if (!totalReceipts || !output.getPageCount()) return toast.info('Nenhum recibo disponível nesta competência.');
+
+      const fileName = scope === 'todas'
+        ? `RECIBOS_TODAS_EMPRESAS_${competencia}.pdf`
+        : scope === 'selecionados'
+          ? `RECIBOS_SELECIONADOS_${safeFile(company?.name || 'EMPRESA')}_${competencia}.pdf`
+          : `RECIBOS_${safeFile(company?.name || 'EMPRESA')}_${competencia}.pdf`;
+
+      output.setTitle(fileName.replace(/\.pdf$/i, ''));
+      output.setCreator('TOPAC RH PRO');
+      const bytes = await output.save({ addDefaultPage:false, useObjectStreams:false });
+      const blob = new Blob([bytes as any], { type:'application/pdf' });
+      const url = URL.createObjectURL(blob);
+
+      if (action === 'salvar') {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        toast.success(`${totalReceipts} recibo(s) salvos em ${companiesIncluded} empresa(s), com relatório de pagamento na capa.`);
+      } else {
+        const opened = window.open(url, '_blank', 'noopener,noreferrer');
+        if (!opened) {
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = fileName;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          toast.info('O navegador bloqueou a nova aba. O PDF foi baixado.');
+        } else {
+          toast.success(`${totalReceipts} recibo(s) abertos com relatório de pagamento na capa.`);
+        }
+      }
+
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error:any) {
+      console.error('[temporary-receipt-print]', error);
+      toast.error(error?.message || 'Não foi possível montar os recibos para impressão.');
+    } finally {
+      setPrintingReceipts(false);
     }
   };
 
@@ -531,7 +873,7 @@ Após o acesso, confira os documentos e realize a assinatura digital. Em caso de
     try {
       const sources: Array<{url:string;label:string}> = [];
       for (const row of filtered) {
-        const urls = await apiCall('signed-urls', { document_id: row.document_id });
+        const urls = await apiCall('signed-urls', { document_id: row.document_id, company_id: companyId });
         if (urls.holerite_url) sources.push({ url: urls.holerite_url, label: row.employee_name || row.holerite_filename });
       }
       await mergePdfUrls(sources, `HOLERITES_${safeFile(company?.name || 'EMPRESA')}_${competencia}_${consolidatedFilter.toUpperCase()}.pdf`);
@@ -583,7 +925,34 @@ Após o acesso, confira os documentos e realize a assinatura digital. Em caso de
       <Kpi label="Assinados" value={rows.filter(r=>r.signature_status==='ASSINADO').length} success/>
     </div>
 
-    <div className="overflow-x-auto rounded-xl border"><table className="w-full min-w-[1250px] text-xs"><thead className="bg-muted/50"><tr>{['Funcionário','Documento','Comprovante','Portal','Visualização','Assinatura','Status','Ações'].map(h=><th key={h} className="px-3 py-2 text-left uppercase text-muted-foreground">{h}</th>)}</tr></thead><tbody>{rows.map(row=><tr key={row.document_id} className="border-t align-top">
+    <div className="overflow-x-auto rounded-xl border"><table className="w-full min-w-[1300px] text-xs"><thead className="bg-muted/50"><tr>
+      <th className="w-12 px-3 py-2 text-center uppercase text-muted-foreground">
+        <input
+          type="checkbox"
+          aria-label="Selecionar todos os recibos desta empresa"
+          checked={printableCurrentRows.length > 0 && selectedReceiptIds.length === printableCurrentRows.length}
+          onChange={(e)=>setSelectedReceiptIds(e.target.checked ? printableCurrentRows.map(row => String(row.document_id)) : [])}
+          className="h-4 w-4 accent-amber-500"
+        />
+      </th>
+      {['Funcionário','Documento','Comprovante','Portal','Visualização','Assinatura','Status','Ações'].map(h=><th key={h} className="px-3 py-2 text-left uppercase text-muted-foreground">{h}</th>)}
+    </tr></thead><tbody>{rows.map(row=>{
+      const printable = Boolean(row.document_id) && !isSignatureExcluded(
+        employees.find((employee:any) => employee.id === row.employee_id) || { cargo:row.employee_role || row.employee_cargo || '' }
+      );
+      const checked = selectedReceiptIds.includes(String(row.document_id));
+      return <tr key={row.document_id} className="border-t align-top">
+      <td className="px-3 py-3 text-center">
+        {printable ? <input
+          type="checkbox"
+          aria-label={`Selecionar recibo de ${row.employee_name || 'funcionário'}`}
+          checked={checked}
+          onChange={(e)=>setSelectedReceiptIds(current => e.target.checked
+            ? Array.from(new Set([...current, String(row.document_id)]))
+            : current.filter(id => id !== String(row.document_id)))}
+          className="h-4 w-4 accent-amber-500"
+        /> : <span className="text-muted-foreground">—</span>}
+      </td>
       <td className="px-3 py-3"><b>{row.employee_name||'—'}</b><div className="text-muted-foreground">{row.employee_role||'—'}</div></td>
       <td className="px-3 py-3">{row.holerite_confirmed?<span className="text-emerald-400">PRONTO</span>:'Pendente'}<div className="text-muted-foreground">{currency(row.net_amount)}</div></td>
       <td className="px-3 py-3">{row.receipt_id?<span className="text-emerald-400">ANEXADO</span>:<span className="text-amber-300">OPCIONAL · PODE ANEXAR DEPOIS</span>}</td>
@@ -591,7 +960,39 @@ Após o acesso, confira os documentos e realize a assinatura digital. Em caso de
       <td className="px-3 py-3">{brDateTime(row.viewed_at)}</td><td className="px-3 py-3">{brDateTime(row.signed_at)}</td>
       <td className="px-3 py-3"><Badge variant="outline" className={statusClass(displayStatus(row))}>{displayStatus(row)}</Badge></td>
       <td className="px-3 py-3"><div className="flex max-w-[520px] flex-wrap gap-1"><Button size="sm" variant="ghost" onClick={()=>void openAdminFile(row,'holerite')}>Documento</Button>{row.receipt_id&&<Button size="sm" variant="ghost" onClick={()=>void openAdminFile(row,'receipt')}>Comprovante</Button>}{!row.receipt_id&&<Button size="sm" variant="outline" onClick={()=>{setLateProofTarget(row);lateProofInput.current?.click();}}><FileUp className="mr-1 h-3 w-3"/>Anexar comprovante</Button>}{row.signature_status==='ASSINADO'&&<Button size="sm" variant="ghost" onClick={()=>void openAdminFile(row,'certificate')}>Certificado</Button>}{row.signature_status==='ASSINADO'&&<Button size="sm" variant="outline" onClick={()=>void dossier(row)}><FileArchive className="mr-1 h-3 w-3"/>Dossiê</Button>}{row.request_id&&<Button size="sm" variant="ghost" onClick={()=>void openTimeline(row)}><Clock3 className="mr-1 h-3 w-3"/>Histórico</Button>}{row.signature_status!=='ASSINADO'&&<Button size="sm" variant="ghost" className="text-red-400 hover:text-red-300" onClick={()=>void deleteEntry(row)}><Trash2 className="mr-1 h-3 w-3"/>Excluir</Button>}</div></td>
-    </tr>)}{!rows.length&&<tr><td colSpan={8} className="p-8 text-center text-muted-foreground">Nenhum documento recebido nesta competência.</td></tr>}</tbody></table></div>
+    </tr>})}{!rows.length&&<tr><td colSpan={9} className="p-8 text-center text-muted-foreground">Nenhum documento recebido nesta competência.</td></tr>}</tbody></table></div>
+
+    <div className="rounded-xl border border-amber-500/30 bg-amber-500/[.06] p-4">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+        <div>
+          <p className="text-xs font-black uppercase tracking-wide text-amber-300">Impressão dos recibos de pagamento</p>
+          <p className="mt-1 text-xs text-muted-foreground">Cada PDF começa com um RELATÓRIO DE PAGAMENTO da empresa: funcionários incluídos, valor individual a pagar e total da empresa. Depois da capa entram os recibos originais.</p>
+          <div className="mt-2 text-xs font-bold text-amber-100">{selectedPrintableRows.length} funcionário(s) selecionado(s) nesta empresa.</div>
+        </div>
+        <div className="flex flex-wrap gap-2 lg:justify-end">
+          <Button variant="outline" disabled={printingReceipts || selectedPrintableRows.length===0} onClick={()=>void printReceiptPack('selecionados','abrir')}>
+            {printingReceipts?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<FileArchive className="mr-2 h-4 w-4"/>}
+            Imprimir selecionados ({selectedPrintableRows.length})
+          </Button>
+          <Button variant="outline" disabled={printingReceipts || selectedPrintableRows.length===0} onClick={()=>void printReceiptPack('selecionados','salvar')}>
+            <Download className="mr-2 h-4 w-4"/>Salvar selecionados
+          </Button>
+          <Button variant="outline" disabled={printingReceipts || printableCurrentRows.length===0} onClick={()=>void printReceiptPack('empresa','abrir')}>
+            <FileArchive className="mr-2 h-4 w-4"/>Imprimir empresa
+          </Button>
+          <Button variant="outline" disabled={printingReceipts || printableCurrentRows.length===0} onClick={()=>void printReceiptPack('empresa','salvar')}>
+            <Download className="mr-2 h-4 w-4"/>Salvar empresa
+          </Button>
+          <Button disabled={printingReceipts} onClick={()=>void printReceiptPack('todas','abrir')} className="bg-amber-500 text-black hover:bg-amber-400">
+            <FileArchive className="mr-2 h-4 w-4"/>Imprimir todas as empresas
+          </Button>
+          <Button variant="outline" disabled={printingReceipts} onClick={()=>void printReceiptPack('todas','salvar')}>
+            <Download className="mr-2 h-4 w-4"/>Salvar todas em PDF
+          </Button>
+        </div>
+      </div>
+      <div className="mt-3 text-[11px] text-amber-100/70">Seleção: marque os funcionários na primeira coluna da tabela. Em “todas as empresas”, cada empresa recebe sua própria capa/relatório antes dos respectivos recibos. O PDF mantém as páginas originais dos recibos.</div>
+    </div>
 
     <div className="flex flex-wrap items-center gap-2 rounded-xl border p-3"><FileArchive className="h-4 w-4"/><b className="text-xs">SALVAR PDF CONSOLIDADO</b><select value={consolidatedFilter} onChange={e=>setConsolidatedFilter(e.target.value as any)} className="rounded border bg-background px-2 py-1.5 text-xs"><option value="assinados">Somente assinados</option><option value="todos">Todos</option><option value="pendentes">Somente pendentes</option></select><Button size="sm" variant="outline" onClick={()=>void consolidated()}>Salvar consolidado</Button></div>
 

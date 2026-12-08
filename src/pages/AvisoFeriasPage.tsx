@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { CalendarCheck, Printer, Save, ArrowLeft, AlertTriangle, Mail } from 'lucide-react';
 import { feriasStatus } from '@/lib/calculations';
 import { toast } from 'sonner';
-import { getDestinatariosFerias, CC_OBRIGATORIO } from '@/lib/emailUtils';
+import { getDestinatariosFerias, getCcRh } from '@/lib/emailUtils';
 import { arquivarDocumentoFuncionario, marcarComoEnviado } from '@/lib/documentoHistorico';
 import { gerarAvisoFeriasPdf, downloadPdf } from '@/lib/pdfGenerator';
 import { supabase } from '@/integrations/supabase/client';
@@ -454,7 +454,14 @@ const AvisoFeriasPage: React.FC = () => {
     const pdf = gerarPdfAtual();
     if (!pdf) return;
 
+    const saved = await salvarFeriasNoBanco({ silent: true });
+    if (!saved?.id) {
+      toast.error('Não foi possível registrar o processo de férias antes do envio.');
+      return;
+    }
+
     const destinatarios = Array.from(getDestinatariosFerias(company?.name || ''));
+    const copia = Array.from(getCcRh(company?.name || ''));
     const body = [
       `Segue solicitacao de ferias do(a) colaborador(a) abaixo:`,
       ``,
@@ -475,18 +482,19 @@ const AvisoFeriasPage: React.FC = () => {
 
     setEmailPdfDraft({
       to: destinatarios,
-      cc: Array.from(CC_OBRIGATORIO),
+      cc: copia,
       subject: `Solicitacao de Ferias - ${emp.name} - ${company?.name || ''}`,
       body,
       attachmentBlob: pdf.blob,
       attachmentName: pdf.fileName,
+      threadKey: company?.id ? `processo:ferias:${company.id}:${saved.id}` : undefined,
       afterSend: async () => {
         const registro = await arquivarAvisoFerias(pdf);
         await salvarFeriasNoBanco({ silent: true, avisoPdfUrl: (registro as any)?.arquivo_url || '' });
         const documentoId = (registro as any)?.id || lastDocId;
         if (documentoId && session?.user) {
           const nomeUsuario = await getNomeUsuarioAtual();
-          await marcarComoEnviado(documentoId, session.user.id, nomeUsuario, [...destinatarios, ...CC_OBRIGATORIO].join(', '));
+          await marcarComoEnviado(documentoId, session.user.id, nomeUsuario, [...destinatarios, ...copia].join(', '));
         }
       },
     });

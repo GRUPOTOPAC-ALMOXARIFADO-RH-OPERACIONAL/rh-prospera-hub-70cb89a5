@@ -37,17 +37,30 @@ export const isTopacGoiania = (company?: CompanyHourRuleRef | null) => {
     || digits.includes(TOPAC_GYN_CNPJ);
 };
 
-export const getHoraExtraSemanalPercentual = (company?: CompanyHourRuleRef | null) =>
-  isTopacGoiania(company) ? 60 : 50;
+export const getHoraExtraSemanalPercentual = (_company?: CompanyHourRuleRef | null) => 50;
 
 export const valorHora = (salario: number) => salario / 220;
 
 export const calcHE50 = (salario: number, horas: number, percentual: number = 50) =>
   valorHora(salario) * (1 + percentual / 100) * horas;
+export const calcHE60 = (salario: number, horas: number) =>
+  valorHora(salario) * 1.6 * horas;
 export const calcHE100 = (salario: number, horas: number) => valorHora(salario) * 2 * horas;
 export const calcFalta = (salario: number, dias: number) => (salario / 30) * dias;
 export const calcAtraso = (salario: number, horas: number) => valorHora(salario) * horas;
 export const calcAdiantamento = (salario: number, pct: number = 40) => salario * (pct / 100);
+
+const sumObservationMarkers = (observacoes: unknown, pattern: RegExp) => {
+  const text = String(observacoes || '');
+  const matches = [...text.matchAll(pattern)];
+  return round2(matches.reduce((sum, match) => sum + (Number(String(match[1] || '').replace(',', '.')) || 0), 0));
+};
+
+export const getHorasAbonadasDocumental = (observacoes: unknown) =>
+  sumObservationMarkers(observacoes, /(?:DECLARACAO\/ATESTADO HORAS|ABONO DOCUMENTAL HORAS):\s*\+([\d.,]+)h/gi);
+
+export const getDiasAbonadosDocumental = (observacoes: unknown) =>
+  sumObservationMarkers(observacoes, /ABONO DOCUMENTAL DIAS:\s*\+([\d.,]+)/gi);
 
 export const getComissaoPercentual = (company?: { codigo?: string; name?: string; city?: string; nome?: string; cidade?: string } | null) => {
   const text = `${company?.codigo || ''} ${company?.name || company?.nome || ''} ${company?.city || company?.cidade || ''}`
@@ -171,6 +184,7 @@ type PayrollOptions = {
 export type PayrollBreakdown = {
   valorHora: number;
   he50Val: number;
+  he60Val: number;
   he100Val: number;
   totalHE: number;
   dsrHE: number;
@@ -182,6 +196,10 @@ export type PayrollBreakdown = {
   dsrComissao: number;
   faltaVal: number;
   atrasoVal: number;
+  diasAbonados: number;
+  horasAbonadas: number;
+  faltasDiasDescontadas: number;
+  atrasoHorasDescontadas: number;
   adicionais: number;
   proventos: number;
   bruto: number;
@@ -221,28 +239,43 @@ export const calcPayrollBreakdown = (
   const insVal = getInsalubridadeAplicavel(emp, entry);
   const periculosidadeVal = getPericulosidadeAplicavel(emp);
   const valorHora = (emp.salarioBase + insVal + periculosidadeVal) / 220;
-  const heSemanalPct = opts.horaExtraSemanalPct ?? getHoraExtraSemanalPercentual(emp.companyId);
+  const heSemanalPct = opts.horaExtraSemanalPct ?? 50;
   const he50Val = round2(valorHora * (1 + heSemanalPct / 100) * (entry.he50 || 0));
+  const he60Val = round2(valorHora * 1.6 * (entry.he60 || 0));
   const he100Val = round2(valorHora * 2 * (entry.he100 || 0));
-  const totalHE = round2(he50Val + he100Val);
+  const totalHE = round2(he50Val + he60Val + he100Val);
   const dsrHE = diasUteis > 0 ? round2((totalHE / diasUteis) * domingosFeriados) : 0;
   const comissaoBase = entry.comissaoBase || 0;
   const nomeNormalizado = String(emp.name || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
-  const comissaoPct = opts.comissaoPct === 0.02
-    ? (nomeNormalizado.includes('aldenei') ? 0.02 : 0.01)
-    : (opts.comissaoPct || 0);
+  // Jerri (SP Matriz): comissão por faixa de faturamento/base da competência a partir de setembro/2026.
+  // Até 500.000 = 1%; de 501.000 a 649.000 = 1,5%; a partir de 650.000 = 1,8%.
+  const isJerri = emp.id === 'f93bd3f5-dfef-4a62-820d-bf553e7c63a0';
+  const jerriComissaoPct = comissaoBase >= 650000
+    ? 0.018
+    : comissaoBase >= 501000
+      ? 0.015
+      : 0.01;
+  const comissaoPct = isJerri && entry.competencia >= '2026-09'
+    ? jerriComissaoPct
+    : opts.comissaoPct === 0.02
+      ? (nomeNormalizado.includes('aldenei') ? 0.02 : 0.01)
+      : (opts.comissaoPct || 0);
   const comissaoVal = round2(comissaoBase * comissaoPct);
   const dsrComissao = diasUteis > 0 && comissaoVal > 0
     ? round2((comissaoVal / diasUteis) * domingosFeriados)
     : 0;
-  const faltaVal = round2(calcFalta(emp.salarioBase, entry.faltasDias || 0));
-  const atrasoVal = round2(calcAtraso(emp.salarioBase, entry.atrasos || 0));
+  const diasAbonados = getDiasAbonadosDocumental(entry.observacoes);
+  const horasAbonadas = getHorasAbonadasDocumental(entry.observacoes);
+  const faltasDiasDescontadas = round2(Math.max(0, (entry.faltasDias || 0) - diasAbonados));
+  const atrasoHorasDescontadas = round2(Math.max(0, (entry.atrasos || 0) - horasAbonadas));
+  const faltaVal = round2(calcFalta(emp.salarioBase, faltasDiasDescontadas));
+  const atrasoVal = round2(calcAtraso(emp.salarioBase, atrasoHorasDescontadas));
   const adicionais = round2(entry.adicionais || 0);
   const descontosDiversos = round2(entry.descontosDiversos || 0);
-  const proventos = round2(emp.salarioBase + insVal + periculosidadeVal + he50Val + he100Val + dsrHE + comissaoVal + dsrComissao + adicionais);
+  const proventos = round2(emp.salarioBase + insVal + periculosidadeVal + he50Val + he60Val + he100Val + dsrHE + comissaoVal + dsrComissao + adicionais);
   const descontosOperacionais = round2(faltaVal + atrasoVal);
   const bruto = round2(Math.max(0, proventos - descontosOperacionais));
   const baseINSS = bruto;
@@ -261,6 +294,7 @@ export const calcPayrollBreakdown = (
   return {
     valorHora: round2(valorHora),
     he50Val,
+    he60Val,
     he100Val,
     totalHE,
     dsrHE,
@@ -272,6 +306,10 @@ export const calcPayrollBreakdown = (
     dsrComissao,
     faltaVal,
     atrasoVal,
+    diasAbonados,
+    horasAbonadas,
+    faltasDiasDescontadas,
+    atrasoHorasDescontadas,
     adicionais,
     proventos,
     bruto,
@@ -295,13 +333,15 @@ export const calcTotalFuncionario = (emp: Employee, entry: MonthlyEntry, diasUte
   const insVal = getInsalubridadeAplicavel(emp, entry);
   const periculosidadeVal = getPericulosidadeAplicavel(emp);
   const baseHora = emp.salarioBase + insVal + periculosidadeVal;
-  const he50Val = calcHE50(baseHora, entry.he50, horaExtraSemanalPct ?? getHoraExtraSemanalPercentual(emp.companyId));
+  const he50Val = calcHE50(baseHora, entry.he50, horaExtraSemanalPct ?? 50);
+  const he60Val = calcHE60(baseHora, entry.he60 || 0);
   const he100Val = calcHE100(baseHora, entry.he100);
-  const totalHE = he50Val + he100Val;
+  const totalHE = he50Val + he60Val + he100Val;
   const dsrHE = calcDSR(totalHE, diasUteis, entry.competencia);
 
   const proventos = emp.salarioBase
     + he50Val
+    + he60Val
     + he100Val
     + dsrHE
     + entry.adicionais
@@ -314,8 +354,10 @@ export const calcTotalFuncionario = (emp: Employee, entry: MonthlyEntry, diasUte
   const vtVal = entry.vtAplicado && emp.vtAtivo ? emp.vtDiario * Math.max(0, diasUteis - entry.faltasDias) : 0;
   const beneficios = vrVal + vaVal + vtVal;
 
-  const descontos = calcFalta(emp.salarioBase, entry.faltasDias)
-    + calcAtraso(emp.salarioBase, entry.atrasos)
+  const faltasDiasDescontadas = Math.max(0, entry.faltasDias - getDiasAbonadosDocumental(entry.observacoes));
+  const atrasoHorasDescontadas = Math.max(0, entry.atrasos - getHorasAbonadasDocumental(entry.observacoes));
+  const descontos = calcFalta(emp.salarioBase, faltasDiasDescontadas)
+    + calcAtraso(emp.salarioBase, atrasoHorasDescontadas)
     + entry.descontosDiversos
     + (entry.adiantamento || 0);
 
@@ -329,6 +371,7 @@ export const calcTotalFuncionario = (emp: Employee, entry: MonthlyEntry, diasUte
     vtVal,
     vrDiasEfetivos,
     he50Val,
+    he60Val,
     he100Val,
     dsrHE,
     insVal,

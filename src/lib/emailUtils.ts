@@ -1,4 +1,4 @@
-import { applyTopacEmailPolicy } from '@/lib/emailPolicy';
+import { applyTopacEmailPolicy, DAPHINE_RH_EMAIL } from '@/lib/emailPolicy';
 import { supabase } from '@/integrations/supabase/client';
 
 /** Abre o cliente de e-mail padrão ou envia anexos pelo endpoint da plataforma. */
@@ -16,6 +16,8 @@ export interface EmailParams {
   authToken?: string;
   attachmentNames?: readonly string[];
   attachmentContentTypes?: readonly string[];
+  threadKey?: string;
+  closeThread?: boolean;
 }
 
 export interface EmailAttachmentInput {
@@ -42,6 +44,7 @@ export const MAX_EMAIL_ATTACHMENTS = 30;
 const PDF_CONTENT_TYPE = 'application/pdf';
 
 export const EMAIL_GOIANIA = 'adm.gyn@topac.com.br' as const;
+export const EMAIL_CONTABILIDADE_GOIANIA = 'requisicao@incocontabilidade.com.br' as const;
 const EMAIL_GOIANIA_ANTIGO = 'gyn@topac.com.br';
 const EMAILS_REMOVIDOS = new Set(['lucilene' + '@aatconsultoria.com.br']);
 
@@ -58,10 +61,10 @@ export const normalizeTopacRecipients = (emails: readonly string[] = []): string
       .map((email) => email === EMAIL_GOIANIA_ANTIGO ? EMAIL_GOIANIA : email),
   ));
 
-export const openEmailClient = ({ to, cc, subject, body, moduleOrigin, attachmentNames, attachmentContentTypes }: EmailParams) => {
+export const openEmailClient = ({ to, cc, subject, body, senderEmail, moduleOrigin, attachmentNames, attachmentContentTypes }: EmailParams) => {
   const normalizedTo = normalizeTopacRecipients(to);
   const normalizedCc = normalizeTopacRecipients(cc || []);
-  const policy = applyTopacEmailPolicy({ to: normalizedTo, subject, body, cc: normalizedCc, moduleOrigin, attachmentNames, attachmentContentTypes });
+  const policy = applyTopacEmailPolicy({ to: normalizedTo, subject, body, cc: normalizedCc, senderEmail, moduleOrigin, attachmentNames, attachmentContentTypes });
   const enc = encodeURIComponent;
   const params: string[] = [];
   if (policy.cc.length) params.push(`cc=${policy.cc.map(enc).join(',')}`);
@@ -189,7 +192,7 @@ const uploadEmailAttachments = async (
 
 export const sendEmailWithPdfAttachment = async ({
   to, cc, subject, body, attachmentBlob, attachmentName, attachments,
-  senderUserId, senderName, senderEmail, moduleOrigin, documentId, documentName, authToken,
+  senderUserId, senderName, senderEmail, moduleOrigin, documentId, documentName, authToken, threadKey, closeThread,
 }: EmailParams & {
   attachmentBlob?: Blob;
   attachmentName?: string;
@@ -217,6 +220,8 @@ export const sendEmailWithPdfAttachment = async ({
     subject,
     body,
     cc: normalizedCc,
+    // Identidade lida da sessão real, não dos dados editáveis do formulário.
+    senderEmail: session?.user?.email,
     moduleOrigin,
     attachmentNames: rawAttachments.map((item) => item.attachmentName),
     attachmentContentTypes: rawAttachments.map((item) => item.attachmentContentType || item.attachmentBlob.type || PDF_CONTENT_TYPE),
@@ -244,6 +249,8 @@ export const sendEmailWithPdfAttachment = async ({
         moduleOrigin,
         documentId: documentId || storedAttachments[0]?.documentId,
         documentName: documentName || documentNames,
+        threadKey,
+        closeThread,
       }),
     });
   } catch (error) {
@@ -276,19 +283,31 @@ export const downloadEmailWithAttachment = async ({
   }
 };
 
-export const CC_OBRIGATORIO = ['adm.matriz@topac.com.br', 'robson@topac.com.br'] as const;
+export const CC_OBRIGATORIO = ['adm.matriz@topac.com.br', 'robson@topac.com.br', DAPHINE_RH_EMAIL] as const;
 export const DESTINATARIOS_CONTABILIDADE = [EMAIL_CONTABILIDADE_MARISA, EMAIL_CONTABILIDADE_VANESSA] as const;
 export const CC_CONTABILIDADE = CC_OBRIGATORIO;
 export const DESTINATARIOS_ASO = ['agendamento@ponteaereaseguranca.com.br'] as const;
 
-export const getDestinatariosFerias = (unidade: string): readonly string[] => {
+export const isGoianiaUnidade = (unidade: string) => {
   const normalized = String(unidade || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
-  return normalized.includes('GOIANIA') || normalized.includes('GOIANA')
-    ? ['requisicao@incocontabilidade.com.br']
-    : DESTINATARIOS_CONTABILIDADE;
+  return normalized.includes('GOIANIA') || normalized.includes('GOIANA') || normalized.includes('GYN');
 };
 
-export const getDestinatariosRescisao = (unidade: string): readonly string[] => getDestinatariosFerias(unidade);
+export const getDestinatariosFerias = (unidade: string): readonly string[] =>
+  isGoianiaUnidade(unidade) ? [EMAIL_CONTABILIDADE_GOIANIA] : DESTINATARIOS_CONTABILIDADE;
+
+export const getDestinatariosRescisao = (unidade: string): readonly string[] =>
+  isGoianiaUnidade(unidade) ? [EMAIL_CONTABILIDADE_GOIANIA] : DESTINATARIOS_CONTABILIDADE;
+
+/** Todo processo de RH de Goiania inclui ADM Goiania em copia. */
+export const getCcRh = (unidade: string): readonly string[] =>
+  isGoianiaUnidade(unidade) ? [...CC_OBRIGATORIO, EMAIL_GOIANIA] : CC_OBRIGATORIO;
+
+/** Regra pronta para o futuro fechamento/apontamento delegado de Goiania. */
+export const getDestinatariosFechamento = (unidade: string): readonly string[] =>
+  isGoianiaUnidade(unidade) ? [EMAIL_CONTABILIDADE_GOIANIA] : DESTINATARIOS_CONTABILIDADE;
+
+export const getCcFechamento = (unidade: string): readonly string[] => getCcRh(unidade);
 export const DESTINATARIOS = {
   ferias: getDestinatariosFerias(''),
   rescisao: getDestinatariosRescisao(''),

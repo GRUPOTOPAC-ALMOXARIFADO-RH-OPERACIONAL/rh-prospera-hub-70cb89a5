@@ -28,19 +28,22 @@ const TicketVrReportPageAddon = lazy(() => import("@/components/TicketVrReportPa
 const FechamentoPagamentoAddon = lazy(() => import("@/components/FechamentoPagamentoAddon"));
 const PreCadastroFsePrintAddon = lazy(() => import("@/components/PreCadastroFsePrintAddon"));
 const PreCadastroFseButtonPlacement = lazy(() => import("@/components/PreCadastroFseButtonPlacement"));
-const PedidoDemissaoModelDialog = lazy(() => import("@/components/PedidoDemissaoModelDialog"));
-const ContabilidadeAdminInboxAddon = lazy(() => import("@/components/ContabilidadeAdminInboxAddon"));
 const ContabilidadeFolhaAdminAddon = lazy(() => import("@/components/ContabilidadeFolhaAdminAddon"));
 const ContabilidadeCorrectionPanel = lazy(() => import("@/components/ContabilidadeCorrectionPanel"));
 const PayrollAccountingSourceAddon = lazy(() => import("@/components/PayrollAccountingSourceAddon"));
 const PayrollSignaturePublicPage = lazy(() => import("@/pages/PayrollSignaturePublicPage"));
+const PreCadastroPublicoPage = lazy(() => import("@/pages/PreCadastroPublicoPage"));
 
-const MOBILE_BUILD_TAG = "20260908-mecanicos-oficial-v2";
-const MOBILE_CACHE_RESET_KEY = `topac-mobile-cache-reset-${MOBILE_BUILD_TAG}`;
 const currentPath = window.location.pathname;
 const isPayrollPublicPortal = /^\/holerite(?:\/[^/]+)?\/?$/i.test(currentPath);
+const isPreCadastroPublicPortal = /^\/pre-cadastro(?:\/|$)/i.test(currentPath);
 const isMecanicoPublicPortal = /^\/(?:mecanicos|acesso-mecanico|app-mecanico(?:\/|$)|mecanico-ext(?:\/|$))/i.test(currentPath);
 const isContabilidadePublicPortal = /^\/(?:acesso-contabilidade(?:-goiania)?|contabilidade(?:-goiania)?)\/?$/i.test(currentPath);
+// Nova versão do app administrativo instalado, sem alterar a versão estável do app dos mecânicos.
+const MOBILE_BUILD_TAG = isMecanicoPublicPortal
+  ? "20260929-mecanicos-black-screen-hotfix-v1"
+  : "20260924-payroll-admin-archive-v3";
+const MOBILE_CACHE_RESET_KEY = `topac-mobile-cache-reset-${MOBILE_BUILD_TAG}`;
 
 async function clearLegacyMobileCache() {
   if (typeof window === "undefined") return;
@@ -69,7 +72,7 @@ async function clearLegacyMobileCache() {
   }
 }
 
-if (!isPayrollPublicPortal && !isContabilidadePublicPortal) {
+if (!isPayrollPublicPortal && !isContabilidadePublicPortal && !isPreCadastroPublicPortal) {
   void clearLegacyMobileCache();
 }
 
@@ -111,12 +114,11 @@ const RouteEnhancers = () => {
   const isRelatorioVr = path.includes('/admin/relatorio-vr');
   const isEpi = path.includes('/admin/epi');
   const isPreCadastro = path === '/admin/pre-cadastro-admissional' || centralModule === 'pre-cadastro';
-  const isPedidoDemissao = path === '/admin/rescisoes' || path === '/admin/funcionarios' || centralModule === 'rescisao';
   const isContabilidadeAdmin = path === '/admin/apontamento-contabilidade';
   const isContabilidadeCentral = path === '/admin/central-contabilidade';
   const isAssinaturaDigital = path === '/admin/assinatura-digital';
 
-  if (!isFechamento && !isRelatorioVr && !isEpi && !isPreCadastro && !isPedidoDemissao && !isContabilidadeAdmin && !isContabilidadeCentral && !isAssinaturaDigital) return null;
+  if (!isFechamento && !isRelatorioVr && !isEpi && !isPreCadastro && !isContabilidadeAdmin && !isContabilidadeCentral && !isAssinaturaDigital) return null;
 
   return (
     <Suspense fallback={null}>
@@ -127,8 +129,6 @@ const RouteEnhancers = () => {
       {isEpi && <EpiBulkPrintEnhancer />}
       {isPreCadastro && <PreCadastroFsePrintAddon />}
       {isPreCadastro && <PreCadastroFseButtonPlacement />}
-      {isPedidoDemissao && <PedidoDemissaoModelDialog />}
-      {isContabilidadeAdmin && <ContabilidadeAdminInboxAddon />}
       {isContabilidadeCentral && <ContabilidadeFolhaAdminAddon />}
       {isContabilidadeCentral && <ContabilidadeCorrectionPanel mode="admin" />}
       {isAssinaturaDigital && <PayrollAccountingSourceAddon />}
@@ -178,7 +178,16 @@ const ContabilidadePublicPortal = () => (
 );
 
 const root = createRoot(document.getElementById("root")!);
-if (isPayrollPublicPortal) {
+if (isPreCadastroPublicPortal) {
+  root.render(
+    <ErrorBoundary>
+      <GlobalFormContrastGuard />
+      <Suspense fallback={<div className="min-h-screen bg-slate-50 text-slate-700 flex items-center justify-center">Carregando pré-cadastro...</div>}>
+        <PreCadastroPublicoPage />
+      </Suspense>
+    </ErrorBoundary>
+  );
+} else if (isPayrollPublicPortal) {
   root.render(
     <ErrorBoundary>
       <GlobalFormContrastGuard />
