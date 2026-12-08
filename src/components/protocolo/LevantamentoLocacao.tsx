@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRightLeft, Car, CheckCircle2, FileSpreadsheet, FileText, Loader2, PackageOpen, RefreshCw, Search, Truck, XCircle } from 'lucide-react';
+import { ArrowRightLeft, Car, CheckCircle2, FileSpreadsheet, FileText, Loader2, PackageOpen, RefreshCw, Search, ShieldCheck, Trash2, Truck, XCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import { Badge } from '@/components/ui/badge';
@@ -8,6 +8,9 @@ import { Input } from '@/components/ui/input';
 import { supabase } from '@/integrations/supabase/client';
 import { printDocumentInPage } from '@/lib/printInPage';
 import { registrarAcao } from '@/lib/acoesLog';
+import OperadorCodeDialog from '@/components/OperadorCodeDialog';
+import { usePrivateModuleAccess } from '@/hooks/usePrivateModuleAccess';
+import { formalizarOperacaoPorEmail } from '@/lib/operacionalFormalizacao';
 import { toast } from 'sonner';
 
 type CategoriaAtivo = 'veiculo' | 'compressor';
@@ -34,6 +37,9 @@ type ProtocolRow = {
   encerrado_em?: string | null;
   devolvido_em?: string | null;
   protocolo_lote_id?: string | null;
+  registro_ativo?: boolean | null;
+  ultima_alteracao_motivo?: string | null;
+  operador_nome?: string | null;
   created_at: string;
 };
 
@@ -46,6 +52,10 @@ type FrotaAsset = {
 };
 
 type AlertStatus = 'em_dia' | 'a_vencer' | 'vencido' | 'sem_data';
+
+const rpc = supabase as unknown as {
+  rpc: (name: string, args?: Record<string, unknown>) => Promise<{ data: any; error: { message?: string } | null }>;
+};
 
 const normalizePlate = (value: unknown) => String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 const normalizePatrimonio = (value: unknown) => String(value || '').toUpperCase().replace(/\s+/g, '').trim();
@@ -109,6 +119,7 @@ const alertClasses: Record<AlertStatus, string> = {
 
 const LevantamentoLocacao: React.FC = () => {
   const navigate = useNavigate();
+  const { allowed: canViewFrota } = usePrivateModuleAccess('frota_ipva');
   const [history, setHistory] = useState<ProtocolRow[]>([]);
   const [assets, setAssets] = useState<FrotaAsset[]>([]);
   const [loading, setLoading] = useState(true);
@@ -116,6 +127,12 @@ const LevantamentoLocacao: React.FC = () => {
   const [categoria, setCategoria] = useState<CategoriaAtivo>('veiculo');
   const [status, setStatus] = useState<StatusLocacao>('ativo');
   const [search, setSearch] = useState('');
+  const [pendingRow, setPendingRow] = useState<ProtocolRow | null>(null);
+  const [pendingStatus, setPendingStatus] = useState<StatusLocacao | null>(null);
+  const [pendingAction, setPendingAction] = useState<'status' | 'deactivate' | null>(null);
+  const [motivo, setMotivo] = useState('');
+  const [codigoOpen, setCodigoOpen] = useState(false);
+  const [codigoLoading, setCodigoLoading] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -123,12 +140,13 @@ const LevantamentoLocacao: React.FC = () => {
       const [protocolsRes, assetsRes] = await Promise.all([
         supabase
           .from('protocolos_documentos' as any)
-          .select('id,empresa_origem,empresa_destinataria,local_canteiro,responsavel_recebimento,data_emissao,descricao_ativo,placa,renavam,chassi,patrimonio,observacoes,pdf_url,ativo_id,categoria_ativo,status_locacao,status_atualizado_em,encerrado_em,devolvido_em,protocolo_lote_id,created_at')
+          .select('id,empresa_origem,empresa_destinataria,local_canteiro,responsavel_recebimento,data_emissao,descricao_ativo,placa,patrimonio,observacoes,ativo_id,categoria_ativo,status_locacao,status_atualizado_em,encerrado_em,devolvido_em,protocolo_lote_id,registro_ativo,ultima_alteracao_motivo,operador_nome,created_at')
+          .eq('registro_ativo', true)
           .order('created_at', { ascending: false })
           .limit(5000),
         supabase
           .from('ativos')
-          .select('id,placa,patrimonio,vencimento_ipva,vencimento_licenciamento')
+          .select(canViewFrota ? 'id,placa,patrimonio,vencimento_ipva,vencimento_licenciamento' : 'id,placa,patrimonio')
           .in('tipo', ['veiculo', 'equipamento']),
       ]);
 
@@ -143,7 +161,7 @@ const LevantamentoLocacao: React.FC = () => {
     }
   };
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => { void load(); }, [canViewFrota]);
 
   const assetMap = useMemo(() => {
     const map = new Map<string, FrotaAsset>();
@@ -209,35 +227,109 @@ const LevantamentoLocacao: React.FC = () => {
       .sort((a, b) => `${b.data_emissao}|${b.created_at}`.localeCompare(`${a.data_emissao}|${a.created_at}`));
   }, [currentRows, categoria, status, search]);
 
-  const updateStatus = async (row: ProtocolRow, nextStatus: StatusLocacao) => {
+  const solicitarAlteracaoStatus = (row: ProtocolRow, nextStatus: StatusLocacao) => {
     if (inferStatus(row) === nextStatus) return;
-    setUpdatingId(row.id);
-    const now = new Date().toISOString();
-    const patch: Record<string, unknown> = {
-      status_locacao: nextStatus,
-      status_atualizado_em: now,
-      encerrado_em: nextStatus === 'encerrado' ? now : null,
-      devolvido_em: nextStatus === 'devolvido' ? now : null,
-    };
+    const reason = window.prompt(`Motivo obrigatório para alterar a situação para ${statusLabel[nextStatus]}:`)?.trim();
+    if (!reason || reason.length < 3) {
+      toast.error('A situação só pode ser alterada com o motivo registrado.');
+      return;
+    }
+    setPendingRow(row);
+    setPendingStatus(nextStatus);
+    setPendingAction('status');
+    setMotivo(reason);
+    setCodigoOpen(true);
+  };
+
+  const solicitarDesativacao = (row: ProtocolRow) => {
+    const reason = window.prompt('Motivo obrigatório para retirar este registro da visão operacional:')?.trim();
+    if (!reason || reason.length < 3) {
+      toast.error('O registro só pode ser retirado com o motivo salvo no histórico.');
+      return;
+    }
+    setPendingRow(row);
+    setPendingStatus(null);
+    setPendingAction('deactivate');
+    setMotivo(reason);
+    setCodigoOpen(true);
+  };
+
+  const confirmarAcaoAuditada = async (codigo: string) => {
+    if (!pendingRow || !pendingAction) return;
+    setCodigoLoading(true);
+    setUpdatingId(pendingRow.id);
 
     try {
-      const { error } = await supabase.from('protocolos_documentos' as any).update(patch as any).eq('id', row.id);
-      if (error) throw error;
+      if (pendingAction === 'status' && pendingStatus) {
+        const { data, error } = await rpc.rpc('operacional_protocolo_alterar_status', {
+          p_codigo_operador: codigo,
+          p_protocolo_id: pendingRow.id,
+          p_status: pendingStatus,
+          p_motivo: motivo,
+        });
+        if (error || !data?.ok) throw new Error(data?.error || error?.message || 'Alteração não autorizada.');
 
-      setHistory((current) => current.map((item) => item.id === row.id ? { ...item, ...patch } as ProtocolRow : item));
-      await registrarAcao({
-        modulo: 'protocolo',
-        entidade: 'protocolos_documentos',
-        entidadeId: row.id,
-        acao: 'alterou',
-        antes: { status_locacao: inferStatus(row) },
-        depois: { status_locacao: nextStatus },
-        observacao: `Situação da locação alterada para ${statusLabel[nextStatus]}.`,
-      });
-      toast.success(`Locação marcada como ${statusLabel[nextStatus]}.`);
+        const now = new Date().toISOString();
+        setHistory((current) => current.map((item) => item.id === pendingRow.id ? {
+          ...item,
+          status_locacao: pendingStatus,
+          status_atualizado_em: now,
+          encerrado_em: pendingStatus === 'encerrado' ? now : item.encerrado_em,
+          devolvido_em: pendingStatus === 'devolvido' ? now : item.devolvido_em,
+          ultima_alteracao_motivo: motivo,
+        } : item));
+
+        await registrarAcao({
+          modulo: 'protocolo',
+          entidade: 'protocolos_documentos',
+          entidadeId: pendingRow.id,
+          acao: 'alterou_com_motivo',
+          antes: { status_locacao: inferStatus(pendingRow) },
+          depois: { status_locacao: pendingStatus },
+          observacao: motivo,
+        });
+
+        if (pendingStatus === 'devolvido' || pendingStatus === 'encerrado') {
+          try {
+            await formalizarOperacaoPorEmail({ type: 'devolucao', id: pendingRow.id });
+          } catch (mailError: any) {
+            toast.warning(mailError?.message || 'Devolução registrada; formalização por e-mail ficou pendente.');
+          }
+        }
+
+        toast.success(`Situação alterada por ${data.operador}. Motivo, data e hora foram preservados.`);
+      }
+
+      if (pendingAction === 'deactivate') {
+        const { data, error } = await rpc.rpc('operacional_protocolo_desativar_registro', {
+          p_codigo_operador: codigo,
+          p_protocolo_id: pendingRow.id,
+          p_motivo: motivo,
+        });
+        if (error || !data?.ok) throw new Error(data?.error || error?.message || 'Operação não autorizada.');
+
+        setHistory((current) => current.filter((item) => item.id !== pendingRow.id));
+        await registrarAcao({
+          modulo: 'protocolo',
+          entidade: 'protocolos_documentos',
+          entidadeId: pendingRow.id,
+          acao: 'desativou_com_motivo',
+          antes: pendingRow,
+          depois: { registro_ativo: false },
+          observacao: motivo,
+        });
+        toast.success(`Registro retirado da visão operacional por ${data.operador}. O histórico foi preservado.`);
+      }
+
+      setCodigoOpen(false);
+      setPendingRow(null);
+      setPendingStatus(null);
+      setPendingAction(null);
+      setMotivo('');
     } catch (error: any) {
-      toast.error(`Não foi possível atualizar a locação: ${error?.message || error}`);
+      toast.error(error?.message || 'Não foi possível concluir a operação.');
     } finally {
+      setCodigoLoading(false);
       setUpdatingId('');
     }
   };
@@ -317,7 +409,7 @@ const LevantamentoLocacao: React.FC = () => {
     licensingSheet['!cols'] = [12, 14, 28, 24, 14, 22, 14, 18, 20, 22].map((wch) => ({ wch }));
     XLSX.utils.book_append_sheet(workbook, currentSheet, 'Levantamento Atual');
     XLSX.utils.book_append_sheet(workbook, historySheet, 'Historico Protocolos');
-    XLSX.utils.book_append_sheet(workbook, licensingSheet, 'Licenciamento');
+    if (canViewFrota) XLSX.utils.book_append_sheet(workbook, licensingSheet, 'Licenciamento');
 
     const today = new Date().toISOString().slice(0, 10);
     XLSX.writeFile(workbook, `Levantamento_Locacao_TOPAC_${categoria}_${status}_${today}.xlsx`);

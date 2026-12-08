@@ -20,6 +20,7 @@ import BenefitValuePaymentEditor from '@/components/BenefitValuePaymentEditor';
 import { clearPersistentViewState, usePersistentViewState } from '@/hooks/usePersistentViewState';
 import { supabase } from '@/integrations/supabase/client';
 import type { Employee } from '@/types/database';
+import SalaryChangeRequestPanel from '@/components/SalaryChangeRequestPanel';
 
 const tabs = ['Dados Cadastrais', 'Dados Funcionais', 'Benefícios', 'Férias e ASO', 'Lançamentos', 'Histórico Documental'];
 
@@ -63,6 +64,7 @@ const EmployeeDetailPage: React.FC = () => {
     activeTab: 0,
     isEditing: false,
     draft: null as Employee | null,
+    original: null as Employee | null,
   });
   const [emailPdfDraft, setEmailPdfDraft] = useState<EmailPdfDraft | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -70,6 +72,7 @@ const EmployeeDetailPage: React.FC = () => {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteReason, setDeleteReason] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [dataExameDemissional, setDataExameDemissional] = useState('');
 
   const emp = employees.find(e => e.id === id);
   const isAdmin = userRoles.includes('admin');
@@ -86,6 +89,13 @@ const EmployeeDetailPage: React.FC = () => {
 
   const portalPrefix = location.pathname.startsWith('/filial') ? '/filial'
     : location.pathname.startsWith('/admin') ? '/admin' : '';
+
+  useEffect(() => {
+    const requestedTab = new URLSearchParams(location.search).get('tab');
+    if (requestedTab === 'historico') setActiveTab(5);
+    if (requestedTab === 'ferias') setActiveTab(3);
+    if (requestedTab === 'funcionais') setActiveTab(1);
+  }, [location.search, id]);
 
   if (!emp || !workingEmp) return <div className="p-8 text-center text-muted-foreground">Funcionário não encontrado</div>;
 
@@ -117,23 +127,49 @@ const EmployeeDetailPage: React.FC = () => {
   });
 
   const startEditing = () => {
-    setDetailState((current) => ({ ...current, isEditing: true, draft: { ...emp } }));
+    setDetailState((current) => ({ ...current, isEditing: true, draft: { ...emp }, original: { ...emp } }));
   };
 
   const cancelEditing = () => {
-    setDetailState((current) => ({ ...current, isEditing: false, draft: null }));
+    setDetailState((current) => ({ ...current, isEditing: false, draft: null, original: null }));
   };
 
   const saveEditing = async () => {
     if (!detailState.draft || savingEdit) return;
     if (!detailState.draft.name?.trim()) return toast.error('Nome do funcionário é obrigatório.');
     if (!companies.some((item) => item.id === detailState.draft?.companyId)) return toast.error('Selecione uma empresa válida.');
+
+    // Comparar com a ficha no início da edição, não com uma cópia potencialmente
+    // atualizada por outro módulo enquanto o usuário estava preenchendo.
+    const original = detailState.original || emp;
+    const changes = Object.fromEntries(
+      Object.entries(detailState.draft).filter(([key, value]) =>
+        !Object.is((original as unknown as Record<string, unknown>)[key], value),
+      ),
+    ) as Partial<Employee>;
+
+    // Administradores podem corrigir o salário-base da ficha oficial.
+    // Alterações salariais para o fechamento continuam disponíveis no painel específico.
+    if (Object.prototype.hasOwnProperty.call(changes, 'salarioBase')) {
+      const salary = changes.salarioBase;
+      if (!isAdmin || typeof salary !== 'number' || !Number.isFinite(salary) || salary <= 0 || Math.round(salary * 100) / 100 !== salary) {
+        toast.error('Informe um salário-base válido, positivo e com até duas casas decimais.');
+        return;
+      }
+    }
+
+    if (Object.keys(changes).length === 0) {
+      cancelEditing();
+      toast.info('Nenhuma alteração para salvar.');
+      return;
+    }
+
     setSavingEdit(true);
     try {
-      const result = await updateEmployee(emp.id, detailState.draft);
-      if (!result.ok) return;
-      setDetailState((current) => ({ ...current, isEditing: false, draft: null }));
-      toast.success('Alterações do funcionário salvas no banco.');
+      const result = await updateEmployee(emp.id, changes);
+      if (!result.ok) return; // Manter formulário aberto para corrigir e tentar novamente.
+      setDetailState((current) => ({ ...current, isEditing: false, draft: null, original: null }));
+      toast.success('Cadastro oficial do funcionário atualizado no Supabase.');
     } finally {
       setSavingEdit(false);
     }
@@ -189,12 +225,20 @@ const EmployeeDetailPage: React.FC = () => {
     }
   };
 
+  const formatDateOnlyBr = (value: string) => {
+    const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return match ? `${match[3]}/${match[2]}/${match[1]}` : formatDate(value);
+  };
+
   const buildAsoDemissionalPdf = () => {
     if (!company) {
       toast.error('Empresa do funcionario nao encontrada.');
       return null;
     }
-    const dataExame = new Date().toISOString().slice(0, 10);
+    if (!dataExameDemissional) {
+      toast.error('Informe a data do exame demissional.');
+      return null;
+    }
     return gerarAutorizacaoExameAdmissionalPdf({
       empresa: company.name || '',
       cnpj: company.cnpj || '',
@@ -205,7 +249,7 @@ const EmployeeDetailPage: React.FC = () => {
       dataAdmissao: emp.dataAdmissao || '',
       dataNascimento: (emp as any).dataNascimento || '',
       setorGhe: (emp as any).setorGhe || '',
-      dataExame,
+      dataExame: dataExameDemissional,
       tipoExame: 'Demissional',
       obraLocal: company.name || '',
       trabalhoAltura: false,
@@ -286,6 +330,7 @@ const EmployeeDetailPage: React.FC = () => {
         `Empresa: ${company.name || ''}`,
         `Data de admissao: ${formatDate(emp.dataAdmissao)}`,
         `Status: ${emp.status || 'desligado'}`,
+        `Data prevista do exame: ${formatDateOnlyBr(dataExameDemissional)}`,
         '',
         'Escopo: exame demissional ocupacional para processo de desligamento TOPAC.',
         '',
@@ -338,7 +383,7 @@ const EmployeeDetailPage: React.FC = () => {
 
       {isEditing && (
         <div className="rounded-lg border border-primary/30 bg-primary/5 px-4 py-3 text-sm text-foreground">
-          <strong>Modo de edição ativo.</strong> As alterações ficam em rascunho e só são gravadas no Supabase ao clicar em <strong>Salvar alterações</strong>.
+          <strong>Editando o cadastro do funcionário.</strong> Clique em <strong>Salvar alterações</strong> para gravar diretamente na ficha oficial. A confirmação aparece somente após o banco concluir a atualização.
         </div>
       )}
 
@@ -380,7 +425,10 @@ const EmployeeDetailPage: React.FC = () => {
               <Field label="Nº Registro" {...fieldFor('registro')} />
               <Field label="Matrícula eSocial" {...fieldFor('matriculaEsocial')} />
               <Field label="Cargo / Função" {...fieldFor('cargo')} />
-              <Field label="Salário Base" {...fieldFor('salarioBase', 'number')} />
+              {isEditing ? (
+                <Field label="Salário Base (R$)" value={String(workingEmp.salarioBase ?? '')}
+                  type="number" onChange={(value) => updateDraft({ salarioBase: value.trim() === '' ? NaN : Number(value) })} />
+              ) : <Field label="Salário Base" value={formatCurrency(Number(emp.salarioBase || 0))} />}
               <Field label="Data Admissão" {...fieldFor('dataAdmissao', 'date')} />
               <div>
                 <label className="text-xs text-muted-foreground block mb-1">Status</label>
@@ -395,19 +443,41 @@ const EmployeeDetailPage: React.FC = () => {
                 ) : <p className="text-sm font-medium text-foreground bg-muted/50 px-3 py-2 rounded-md min-h-10">{emp.status}</p>}
               </div>
             </div>
+
+            {isAdmin && (
+              <SalaryChangeRequestPanel
+                employee={emp}
+                company={company}
+                sessionUserId={session?.user?.id}
+                updateEmployee={updateEmployee}
+                refreshData={refreshData}
+              />
+            )}
+
             {funcionarioDesligado && (
               <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                 <div>
                   <p className="text-sm font-semibold text-foreground">ASO demissional</p>
                   <p className="text-xs text-muted-foreground">Funcionario desligado/inativo. Gere a guia e envie a solicitacao do exame demissional.</p>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button type="button" variant="outline" onClick={gerarAsoDemissional}>
-                    <FileText className="w-4 h-4 mr-2" /> Gerar ASO demissional
-                  </Button>
-                  <Button type="button" onClick={enviarAsoDemissional}>
-                    <Mail className="w-4 h-4 mr-2" /> Enviar exame demissional
-                  </Button>
+                <div className="flex flex-col gap-2 md:items-end">
+                  <div className="w-full md:w-56">
+                    <label className="text-xs font-medium text-muted-foreground block mb-1">Data do exame demissional</label>
+                    <Input
+                      type="date"
+                      value={dataExameDemissional}
+                      onChange={(e) => setDataExameDemissional(e.target.value)}
+                      className="bg-background"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" variant="outline" onClick={gerarAsoDemissional}>
+                      <FileText className="w-4 h-4 mr-2" /> Gerar ASO demissional
+                    </Button>
+                    <Button type="button" onClick={enviarAsoDemissional}>
+                      <Mail className="w-4 h-4 mr-2" /> Enviar exame demissional
+                    </Button>
+                  </div>
                 </div>
               </div>
             )}

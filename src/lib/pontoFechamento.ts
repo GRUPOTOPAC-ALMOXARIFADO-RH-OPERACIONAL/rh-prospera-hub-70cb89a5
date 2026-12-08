@@ -80,7 +80,8 @@ export interface ResultadoCruzamento {
   faltasDias: number;        // só faltas reais (sem cobertura)
   diasAtestado: number;      // dias cobertos por atestado (descontam só VR/VT)
   atrasosMinutos: number;    // somados após tolerância
-  he50Horas: number;         // horas extras 50% (apenas se permitido)
+  he50Horas: number;
+  he60Horas: number;
   he100Horas: number;        // horas extras 100% (domingo/feriado/folga trabalhado)
   dsrPerdido: number;        // 1 DSR por falta sem atestado (informativo p/ relatório)
   dias: Array<{
@@ -89,6 +90,7 @@ export interface ResultadoCruzamento {
     minutosTrabalhados: number;
     atrasoMin: number;
     he50Min: number;
+    he60Min: number;
     he100Min: number;
     motivo?: string;
   }>;
@@ -198,6 +200,7 @@ export const cruzarCartaoComAtestados = (
     diasAtestado: 0,
     atrasosMinutos: 0,
     he50Horas: 0,
+    he60Horas: 0,
     he100Horas: 0,
     dsrPerdido: 0,
     dias: [],
@@ -217,12 +220,11 @@ export const cruzarCartaoComAtestados = (
   const j = JORNADA_PADRAO;
   const jornadaMin = j.horasDia * 60;
   const entradaPadrao = parseHHMM(j.entradaPadrao) || 8 * 60;
-  const podeHE50 = NOMES_HE50_LIVRE.some((n) => norm(cartao.funcionario_nome).includes(n));
-
   let faltasDias = 0;
   let diasAtestado = 0;
   let atrasosMinutos = 0;
   let he50Min = 0;
+  let he60Min = 0;
   let he100Min = 0;
   let diasUteis = 0;
 
@@ -253,12 +255,12 @@ export const cruzarCartaoComAtestados = (
     const marcaFalta = obs.includes('FALTA');
 
     if (isFerias) {
-      baseRes.dias.push({ data: dia.data, classificacao: 'ignorado', minutosTrabalhados: 0, atrasoMin: 0, he50Min: 0, he100Min: 0, motivo: 'Férias' });
+      baseRes.dias.push({ data: dia.data, classificacao: 'ignorado', minutosTrabalhados: 0, atrasoMin: 0, he50Min: 0, he60Min: 0, he100Min: 0, motivo: 'Férias' });
       continue;
     }
 
     if (isFolga && !dia.entrada && !dia.saida) {
-      baseRes.dias.push({ data: dia.data, classificacao: 'folga', minutosTrabalhados: 0, atrasoMin: 0, he50Min: 0, he100Min: 0 });
+      baseRes.dias.push({ data: dia.data, classificacao: 'folga', minutosTrabalhados: 0, atrasoMin: 0, he50Min: 0, he60Min: 0, he100Min: 0 });
       continue;
     }
 
@@ -268,17 +270,17 @@ export const cruzarCartaoComAtestados = (
     if (semBatidas || marcaFalta || marcaAtestado) {
       if (!util && !marcaAtestado) {
         // sábado/domingo sem batida = folga normal
-        baseRes.dias.push({ data: dia.data, classificacao: 'folga', minutosTrabalhados: 0, atrasoMin: 0, he50Min: 0, he100Min: 0 });
+        baseRes.dias.push({ data: dia.data, classificacao: 'folga', minutosTrabalhados: 0, atrasoMin: 0, he50Min: 0, he60Min: 0, he100Min: 0 });
         continue;
       }
       datasComFaltaNoPonto.add(dia.data);
       const coberto = marcaAtestado || cobertoPorAtestado(dia.data, atestados);
       if (coberto) {
         diasAtestado += 1;
-        baseRes.dias.push({ data: dia.data, classificacao: 'falta_justificada', minutosTrabalhados: 0, atrasoMin: 0, he50Min: 0, he100Min: 0, motivo: 'Coberto por atestado' });
+        baseRes.dias.push({ data: dia.data, classificacao: 'falta_justificada', minutosTrabalhados: 0, atrasoMin: 0, he50Min: 0, he60Min: 0, he100Min: 0, motivo: 'Coberto por atestado' });
       } else {
         faltasDias += 1;
-        baseRes.dias.push({ data: dia.data, classificacao: 'falta_sem_justificativa', minutosTrabalhados: 0, atrasoMin: 0, he50Min: 0, he100Min: 0 });
+        baseRes.dias.push({ data: dia.data, classificacao: 'falta_sem_justificativa', minutosTrabalhados: 0, atrasoMin: 0, he50Min: 0, he60Min: 0, he100Min: 0 });
         baseRes.divergencias.push(`Falta sem atestado em ${dia.data}`);
       }
       continue;
@@ -289,7 +291,7 @@ export const cruzarCartaoComAtestados = (
     if (!calc.valido) {
       warnings.push(`Dia ${dia.data}: batidas inconsistentes — verifique manualmente`);
       baseRes.divergencias.push(`Batida inconsistente em ${dia.data}`);
-      baseRes.dias.push({ data: dia.data, classificacao: 'ignorado', minutosTrabalhados: 0, atrasoMin: 0, he50Min: 0, he100Min: 0, motivo: 'Batidas inválidas' });
+      baseRes.dias.push({ data: dia.data, classificacao: 'ignorado', minutosTrabalhados: 0, atrasoMin: 0, he50Min: 0, he60Min: 0, he100Min: 0, motivo: 'Batidas inválidas' });
       continue;
     }
 
@@ -301,21 +303,29 @@ export const cruzarCartaoComAtestados = (
     }
     atrasosMinutos += atraso;
 
-    // HE
+    // HE geral: 1ª e 2ª horas extras = 50%; da 3ª em diante = 60%.
+    // Domingo, feriado, DSR/folga trabalhada ou dia marcado 100% = 100%.
     let he50 = 0;
+    let he60 = 0;
     let he100 = 0;
-    if (util) {
-      const extra = calc.trabalhados - jornadaMin;
-      if (extra > 0 && podeHE50) {
-        he50 = extra; // Marcelo: HE 50% liberada
-        he50Min += extra;
-      }
+    const dow = new Date(dia.data + 'T12:00:00').getDay();
+    const dia100 = dow === 0
+      || obs.includes('FERIADO')
+      || obs.includes('DSR')
+      || obs.includes('FOLGA')
+      || obs.includes('100%')
+      || obs.includes('CONVENCAO')
+      || obs.includes('CONVENÇÃO');
+
+    if (dia100) {
+      he100 = calc.trabalhados;
+      he100Min += he100;
     } else {
-      // sábado/domingo trabalhado → HE 100%
-      if (calc.trabalhados > 0) {
-        he100 = calc.trabalhados;
-        he100Min += calc.trabalhados;
-      }
+      const extra = util ? Math.max(0, calc.trabalhados - jornadaMin) : calc.trabalhados;
+      he50 = Math.min(extra, 120);
+      he60 = Math.max(0, extra - 120);
+      he50Min += he50;
+      he60Min += he60;
     }
 
     baseRes.dias.push({
@@ -324,6 +334,7 @@ export const cruzarCartaoComAtestados = (
       minutosTrabalhados: calc.trabalhados,
       atrasoMin: atraso,
       he50Min: he50,
+      he60Min: he60,
       he100Min: he100,
     });
   }
@@ -350,6 +361,7 @@ export const cruzarCartaoComAtestados = (
   baseRes.diasAtestado = diasAtestado;
   baseRes.atrasosMinutos = atrasosMinutos;
   baseRes.he50Horas = Math.round((he50Min / 60) * 100) / 100;
+  baseRes.he60Horas = Math.round((he60Min / 60) * 100) / 100;
   baseRes.he100Horas = Math.round((he100Min / 60) * 100) / 100;
   baseRes.dsrPerdido = faltasDias; // 1 DSR por falta sem cobertura
 

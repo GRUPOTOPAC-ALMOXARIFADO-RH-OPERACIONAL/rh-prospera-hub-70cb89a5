@@ -1,8 +1,8 @@
 import React from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
-  LayoutDashboard, Users, CalendarCheck, Stethoscope, FileCheck, Bell,
-  Building2, ChevronLeft, Menu, LogOut, CalendarDays, Lock, UploadCloud,
+  LayoutDashboard, Users, CalendarCheck, Stethoscope, Receipt, Bell,
+  Building2, ChevronLeft, Menu, LogOut, CalendarDays, UploadCloud, UserPlus,
   Send, Headphones,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
@@ -13,12 +13,12 @@ const menuItems = [
   { label: 'Painel da Filial', icon: LayoutDashboard, path: '/filial' },
   { label: 'Funcionários', icon: Users, path: '/filial/funcionarios' },
   { label: 'Movimento Diário', icon: CalendarDays, path: '/filial/movimento-diario' },
-  { label: 'Apontamento', icon: Send, path: '/filial/apontamento' },
-  { label: 'Fechamento', icon: Lock, path: '/filial/fechamento' },
-  { label: 'Documentos', icon: UploadCloud, path: '/filial/atestados' },
+  { label: 'Apontamento / Fechamento', icon: Send, path: '/filial/fechamento' },
+  { label: 'Pré-Cadastro', icon: UserPlus, path: '/filial/pre-cadastro' },
+  { label: 'Documentos', icon: UploadCloud, path: '/filial/documentos' },
   { label: 'Aviso de Férias', icon: CalendarCheck, path: '/filial/aviso-ferias' },
   { label: 'ASO / Agendamento', icon: Stethoscope, path: '/filial/aso' },
-  { label: 'Protocolos', icon: FileCheck, path: '/filial/protocolo' },
+  { label: 'Recibos / Holerites', icon: Receipt, path: '/filial/recibos-holerites' },
   { label: 'Alertas', icon: Bell, path: '/filial/alertas' },
 ];
 

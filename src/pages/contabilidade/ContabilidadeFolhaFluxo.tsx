@@ -4,7 +4,9 @@ import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { analyzePayrollFiles } from '@/lib/payrollPageDocuments';
+import { PDFDocument } from 'pdf-lib';
+import { matchEmployeeForPage } from '@/lib/payrollPageDocuments';
+import { extractPayrollDocumentMetadata } from '@/lib/payrollDocumentsV2';
 import { sha256Browser } from '@/lib/payrollDocuments';
 
 type PortalKind = 'principal' | 'goiania';
@@ -153,7 +155,6 @@ export default function ContabilidadeFolhaFluxo({ portal }: { portal: PortalKind
     if (!cycle) return toast.error('Ciclo não encontrado. Atualize a página.');
     if (selectedType === 'pagamento' && !cycle.apontamento_liberado_em) return toast.error('O Pagamento ainda está bloqueado. Aguarde o apontamento do RH.');
     if (selectedType === 'pagamento' && !cycle.contabilidade_recebeu_em) return toast.error('Confirme primeiro o recebimento do apontamento.');
-    if (cycle.status === 'conferido') return toast.info('Este processo já está conferido.');
 
     setUploading(true);
     try {
@@ -178,18 +179,66 @@ export default function ContabilidadeFolhaFluxo({ portal }: { portal: PortalKind
         const uploadId = finalized.upload?.id;
         if (!uploadId) throw new Error(`Não foi possível registrar ${file.name}.`);
 
-        const analyses = await analyzePayrollFiles({ files: [file], employees: companyEmployees });
-        const analysis = analyses[0];
-        if (!analysis || analysis.fatalError) {
+        const serverAnalysis = await call('analyze_original', {
+          ciclo_id: cycle.id,
+          empresa_id: selectedCompany.id,
+          upload_id: uploadId,
+        });
+        const serverPages = Array.isArray(serverAnalysis.pages) ? serverAnalysis.pages : [];
+        if (!serverPages.length) {
           review += 1;
           await call('register_page', {
             ciclo_id: cycle.id, empresa_id: selectedCompany.id, upload_id: uploadId,
-            pagina: 0, classificacao: 'erro', status: 'pdf_nao_lido', detalhes: { erro: analysis?.fatalError || 'Falha de leitura do PDF.' },
+            pagina: 0, classificacao: 'erro', status: 'pdf_nao_lido',
+            detalhes: { erro: 'O servidor não encontrou páginas legíveis no PDF.' },
           });
           continue;
         }
 
-        for (const page of analysis.documents) {
+        const sourceBytes = new Uint8Array(await file.arrayBuffer());
+        const sourceDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
+
+        for (const serverPage of serverPages) {
+          const pageNumber = Number(serverPage.page || 0);
+          const lines = Array.isArray(serverPage.lines) ? serverPage.lines.map((line:any) => String(line || '')) : [];
+          const text = String(serverPage.text || '');
+          const metadata = extractPayrollDocumentMetadata(text, lines);
+          const match = matchEmployeeForPage(text, lines, companyEmployees);
+
+          let pageBytes = new Uint8Array(0);
+          try {
+            if (pageNumber < 1 || pageNumber > sourceDoc.getPageCount()) throw new Error('pagina_fora_do_pdf');
+            const onePage = await PDFDocument.create();
+            const [copied] = await onePage.copyPages(sourceDoc, [pageNumber - 1]);
+            onePage.addPage(copied);
+            pageBytes = new Uint8Array(await onePage.save({ useObjectStreams: false }));
+          } catch (splitError:any) {
+            review += 1;
+            await call('register_page', {
+              ciclo_id: cycle.id, empresa_id: selectedCompany.id, upload_id: uploadId,
+              pagina: pageNumber || 0, classificacao: 'erro', status: 'falha_separar_pagina',
+              detalhes: { erro: String(splitError?.message || splitError) },
+            });
+            continue;
+          }
+
+          const page = {
+            pageNumber,
+            text,
+            documentType: metadata.documentType,
+            cnpjDetected: metadata.cnpjDetected,
+            status: match.status,
+            employeeId: match.employee?.id || null,
+            employeeName: match.employee?.name || null,
+            employeeNameDetected: metadata.employeeNameDetected,
+            cpfDetected: match.cpf,
+            bytes: pageBytes,
+            sha256: await sha256Browser(pageBytes),
+            message: match.message,
+            matchMethod: match.method,
+            competenciaDetected: metadata.competenciaDetected,
+            amountDetected: metadata.netAmountDetected,
+          };
           const receipt = likelyReceipt(selectedType, page);
           const detectedCnpj = digits(page.cnpjDetected);
           const expectedCnpj = digits(selectedCompany.cnpj);
@@ -219,7 +268,7 @@ export default function ContabilidadeFolhaFluxo({ portal }: { portal: PortalKind
           const saved = await call('finalize_document', {
             ciclo_id: cycle.id, empresa_id: selectedCompany.id, upload_id: uploadId,
             funcionario_id: page.employeeId, pagina: page.pageNumber, storage_path: pagePrepared.path,
-            arquivo_nome: filename, tamanho_bytes: page.bytes.byteLength, source_sha256: analysis.sourceSha256,
+            arquivo_nome: filename, tamanho_bytes: page.bytes.byteLength, source_sha256: sourceSha,
             document_sha256: pageHash, nome_detectado: page.employeeNameDetected || page.employeeName,
             cpf_detectado: page.cpfDetected, cnpj_detectado: page.cnpjDetected, tipo_detectado: page.documentType,
             metodo_vinculo: page.matchMethod, competencia_detectada: page.competenciaDetected, valor_liquido: page.amountDetected,
@@ -241,13 +290,12 @@ export default function ContabilidadeFolhaFluxo({ portal }: { portal: PortalKind
     }
   };
 
-  if (portal !== 'principal') return null;
   if (loading && !state) return <section className="mb-5 rounded-xl border border-[#2b2532] bg-[#05070b] p-5"><div className="flex items-center gap-2 text-sm text-zinc-400"><Loader2 className="h-4 w-4 animate-spin" />Carregando Adiantamento e Pagamento...</div></section>;
 
   return (
     <section className="mb-5 rounded-xl border border-[#2b2532] bg-[#05070b] shadow-[0_18px_50px_rgba(0,0,0,.18)]">
       <div className="flex flex-col gap-3 border-b border-[#25202b] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div><div className="text-[10px] font-black uppercase tracking-[.18em] text-violet-400">Folha · competência {monthLabel(state?.competence || '')}</div><h2 className="mt-1 text-lg font-black text-white">Adiantamento e Pagamento</h2><p className="mt-1 text-xs text-zinc-500">Envio dos PDFs por empresa, identificação automática dos recibos e encaminhamento para Assinatura Digital.</p></div>
+        <div><div className="text-[10px] font-black uppercase tracking-[.18em] text-violet-400">Folha · competência {monthLabel(state?.competence || '')} {portal === 'goiania' ? '· Goiânia' : ''}</div><h2 className="mt-1 text-lg font-black text-white">Adiantamento e Pagamento</h2><p className="mt-1 text-xs text-zinc-500">Envio dos PDFs por empresa, identificação automática dos recibos e encaminhamento para Assinatura Digital.</p></div>
         <Button variant="outline" size="sm" onClick={() => void load()} className="border-[#3d3150] bg-[#090b10] text-zinc-300"><RefreshCw className="mr-2 h-3.5 w-3.5" />Atualizar</Button>
       </div>
       <div className="grid gap-3 p-4 md:grid-cols-2">
@@ -278,7 +326,7 @@ export default function ContabilidadeFolhaFluxo({ portal }: { portal: PortalKind
             const docs = docsForCycle(cycle?.id);
             const locked = selectedType === 'pagamento' && !cycle?.apontamento_liberado_em;
             const needsAck = selectedType === 'pagamento' && cycle?.apontamento_liberado_em && !cycle.contabilidade_recebeu_em;
-            const canUpload = Boolean(cycle && !locked && !needsAck && cycle.status !== 'conferido');
+            const canUpload = Boolean(cycle && !locked && !needsAck);
             return <div className="space-y-4">
               <button onClick={() => setSelectedCompany(null)} className="text-xs font-bold text-violet-300 hover:text-white">← Voltar para empresas</button>
               <div className="rounded-xl border border-[#2c2732] bg-[#090b10] p-4">
@@ -290,7 +338,7 @@ export default function ContabilidadeFolhaFluxo({ portal }: { portal: PortalKind
 
               {needsAck && cycle && <div className="rounded-xl border border-cyan-500/20 bg-cyan-500/[.04] p-5"><div className="text-sm font-black text-white">Apontamento disponível</div><div className="mt-1 text-xs text-zinc-500">Confirme que recebeu o apontamento antes de iniciar o processamento.</div><Button onClick={() => void acknowledge(cycle)} disabled={busyCycle === cycle.id} className="mt-3 bg-cyan-600 text-white hover:bg-cyan-500">{busyCycle === cycle.id ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}Confirmar recebimento</Button></div>}
 
-              {canUpload && <div className="rounded-xl border border-dashed border-violet-500/35 bg-violet-500/[.035] p-6 text-center"><FileUp className="mx-auto h-8 w-8 text-violet-400" /><div className="mt-3 text-sm font-black">Selecione todos os PDFs desta empresa</div><div className="mt-1 text-xs text-zinc-500">Pode selecionar 1, 4, 5 ou quantos arquivos fizerem parte do processo. O sistema separa e identifica os recibos individualmente.</div><input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple className="hidden" onChange={event => void processFiles(Array.from(event.target.files || []))} /><Button onClick={() => fileInput.current?.click()} disabled={uploading} className="mt-4 bg-violet-600 text-white hover:bg-violet-500">{uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FileUp className="mr-2 h-4 w-4" />}{uploading ? 'Lendo e enviando PDFs...' : 'Selecionar PDFs'}</Button></div>}
+              {canUpload && <div className="rounded-xl border border-dashed border-violet-500/35 bg-violet-500/[.035] p-6 text-center"><FileUp className="mx-auto h-8 w-8 text-violet-400" /><div className="mt-3 text-sm font-black">Selecione todos os PDFs desta empresa</div><div className="mt-1 text-xs text-zinc-500">Pode selecionar 1, 4, 5 ou quantos arquivos fizerem parte do processo. O sistema separa e identifica os recibos individualmente. Se o processo já estiver Conferido / OK, um novo envio reabre a conferência do RH automaticamente.</div><input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple className="hidden" onChange={event => void processFiles(Array.from(event.target.files || []))} /><Button onClick={() => fileInput.current?.click()} disabled={uploading} className="mt-4 bg-violet-600 text-white hover:bg-violet-500">{uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FileUp className="mr-2 h-4 w-4" />}{uploading ? 'Lendo e enviando PDFs...' : 'Selecionar vários PDFs'}</Button></div>}
 
               <div className="grid grid-cols-3 gap-2">
                 <SmallStat label="Identificados" value={docs.filter(d => d.classificacao === 'identificado').length} tone="text-emerald-300" />
