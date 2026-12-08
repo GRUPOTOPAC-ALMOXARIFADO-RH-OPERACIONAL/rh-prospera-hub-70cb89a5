@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ExternalLink, UtensilsCrossed } from 'lucide-react';
+import { ExternalLink, UtensilsCrossed, ClipboardCheck, FileSpreadsheet } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { useApp } from '@/context/AppContext';
 import { Button } from '@/components/ui/button';
@@ -10,6 +10,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { getWorkingDays } from '@/lib/workingDays';
 import {
   buildVRReportRows,
+  applyBenefitCorrection,
   getPreviousCompetencia,
   getVRAdmissionCalculation,
   getVrGenerationDestinations,
@@ -19,6 +20,11 @@ import {
   type BenefitReportRow,
 } from '@/lib/benefitReports';
 import { useRecibosCorrecoes } from '@/hooks/useRecibosCorrecoes';
+import { useBenefitMedicalLeaves } from '@/hooks/useBenefitMedicalLeaves';
+import { useOperatorIdentity } from '@/hooks/useOperatorIdentity';
+import { registrarAcao } from '@/lib/acoesLog';
+import ConsolidadoBeneficiosPage from '@/pages/ConsolidadoBeneficiosPage';
+import BenefitMedicalReview from '@/components/BenefitMedicalReview';
 import { sha256Browser } from '@/lib/payrollDocuments';
 import { buildVRReceiptPdfBlob } from '@/lib/vrReceiptPdf';
 import { formatCurrency } from '@/lib/calculations';
@@ -75,6 +81,9 @@ const RelatorioVRPage: React.FC = () => {
   const defaultCompetencia = searchParams.get('competencia') || new Date().toISOString().slice(0, 7);
 
   const [competencia, setCompetencia] = useState(defaultCompetencia);
+  const medical = useBenefitMedicalLeaves(competencia);
+  const operador = useOperatorIdentity();
+  const [showConsolidado, setShowConsolidado] = useState(false);
   const [diasPagos, setDiasPagos] = useState(String(getWorkingDays(defaultCompetencia)));
   const [dataPagamento, setDataPagamento] = useState(searchParams.get('dataPagamento') || '');
   const [selectionMode, setSelectionMode] = useState<'all' | 'selected'>('all');
@@ -90,6 +99,7 @@ const RelatorioVRPage: React.FC = () => {
   const [individualCompanyId, setIndividualCompanyId] = useState(searchParams.get('empresa') || '');
   const [individualEmployeeId, setIndividualEmployeeId] = useState(searchParams.get('funcionario') || '');
   const [individualCompetencia, setIndividualCompetencia] = useState(defaultCompetencia);
+  const individualMedical = useBenefitMedicalLeaves(individualCompetencia);
   const [individualPaymentDate, setIndividualPaymentDate] = useState(searchParams.get('dataPagamento') || '');
   const [individualGenerating, setIndividualGenerating] = useState(false);
   const [lastIndividualUrl, setLastIndividualUrl] = useState('');
@@ -115,25 +125,14 @@ const RelatorioVRPage: React.FC = () => {
   const toggleCompany = (id: string) => {
     setSelectedCompanies(previous => {
       const next = new Set(previous);
-      next.has(id) ? next.delete(id) : next.add(id);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
   };
 
-  const applyCorrection = (row: BenefitReportRow, companyId: string, targetCompetencia: string): BenefitReportRow => {
-    const correction = correcoes.findFor('vr', companyId, row.emp.id, targetCompetencia);
-    if (!correction) return row;
-    return {
-      ...row,
-      valorDiario: Number(correction.valor_diario_corrigido ?? row.valorDiario),
-      diasFinais: Number(correction.dias_finais_corrigido ?? row.diasFinais),
-      valorTotal: Number(correction.valor_total_corrigido ?? row.valorTotal),
-      corrigido: true,
-      correcaoMotivo: correction.motivo || null,
-      correcaoObservacao: correction.observacao || null,
-      ...(correction.data_pagamento ? { dataPagamentoCorrecao: correction.data_pagamento } : {}),
-    } as BenefitReportRow;
-  };
+  const applyCorrection = (row: BenefitReportRow, companyId: string, targetCompetencia: string): BenefitReportRow =>
+    applyBenefitCorrection(row, correcoes.findFor('vr', companyId, row.emp.id, targetCompetencia));
 
   const buildEntryPool = (companyIds: string[], targetCompetencia: string) => {
     const previous = getPreviousCompetencia(targetCompetencia);
@@ -165,7 +164,7 @@ const RelatorioVRPage: React.FC = () => {
         const previous = getPreviousCompetencia(competencia);
         const companyEntries = entryPool.filter(entry => entry.companyId === company.id
           && (entry.competencia === competencia || entry.competencia === previous));
-        const rows = buildVRReportRows(companyEmployees, companyEntries, days, competencia)
+        const rows = buildVRReportRows(companyEmployees, companyEntries, days, competencia, [], medical.atestados)
           .map(row => applyCorrection(row, company.id, competencia));
         return { company, rows };
       });
@@ -178,6 +177,8 @@ const RelatorioVRPage: React.FC = () => {
     valor_diario: row.valorDiario,
     dias_previstos: row.diasPrevistos,
     dias_descontados: row.diasDescontados,
+    dias_atestado: row.diasAtestado || 0,
+    pendencia_conferencia: row.pendenciaConferencia || false,
     dias_finais: row.diasFinais,
     valor_total: row.valorTotal,
     motivo: row.motivo || null,
@@ -208,6 +209,7 @@ const RelatorioVRPage: React.FC = () => {
       updated_at: new Date().toISOString(),
     }, { onConflict: 'tipo,company_id,competencia' });
     if (error) throw error;
+    await registrarAcao({ modulo: 'beneficios_vr', entidade: 'benefit_generation', entidadeId: block.company.id, acao: 'gerou', observacao: `Competência ${competencia}; geração por ${operador.nome || 'usuário autenticado'}` }, { userId: session?.user?.id, userEmail: session?.user?.email, funcionarioNome: operador.nome, cpf: operador.cpf, origem: 'admin' });
   };
 
   const persistIndividualGeneration = async (
@@ -270,6 +272,7 @@ const RelatorioVRPage: React.FC = () => {
     const blob = buildVRReceiptPdfBlob(block.company, row, {
       competencia: targetCompetencia,
       dataPagamento: effectivePaymentDate,
+      operador,
     });
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const hash = await sha256Browser(bytes);
@@ -392,11 +395,15 @@ const RelatorioVRPage: React.FC = () => {
     if (!Number.isFinite(days) || days <= 0) return toast.error('Informe os dias pagos.');
     if (!selectedCompanyIds.length) return toast.error('Selecione ao menos uma empresa.');
     if (!session?.user?.id) return toast.error('Sessão administrativa expirada. Entre novamente.');
+    if (operador.loading || !operador.nome?.trim()) return toast.error('Para emitir o documento, atualize o nome completo do operador no cadastro administrativo.');
+    if (medical.loading || medical.error) return toast.error(medical.error || 'Consultando atestados.');
+    if (selectedCompanyIds.some(id => (medical.pendentesPorEmpresa[id] || 0) > 0)) return toast.error('Há atestados sem datas conferidas nas empresas selecionadas. Revise antes de gerar VR.');
 
     setGenerating(true);
     try {
       const entryPool = buildEntryPool(selectedCompanyIds, competencia);
       const blocks = buildBlocks(selectedCompanyIds, entryPool);
+      if (blocks.some(block => block.rows.some(row => row.pendenciaConferencia))) throw new Error('Faltas importadas do ponto sem conferência: revise o fechamento antes de gerar VR.');
       const candidateCount = employees.filter(employee => selectedCompanyIds.includes(employee.companyId)
         && employee.status === 'ativo'
         && employee.categoria === 'operacional'
@@ -451,10 +458,10 @@ const RelatorioVRPage: React.FC = () => {
     const previous = getPreviousCompetencia(individualCompetencia);
     const pool = entries.filter(entry => entry.companyId === individualEmployee.companyId
       && (entry.competencia === individualCompetencia || entry.competencia === previous));
-    const row = buildVRReportRows([individualEmployee], pool, individualDaysInMonth, individualCompetencia)[0];
+    const row = buildVRReportRows([individualEmployee], pool, individualDaysInMonth, individualCompetencia, [], individualMedical.atestados)[0];
     return row ? applyCorrection(row, individualEmployee.companyId, individualCompetencia) : null;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [individualEmployee, individualAdmission?.eligible, individualCompetencia, individualDaysInMonth, entries, correcoes.data]);
+  }, [individualEmployee, individualAdmission?.eligible, individualCompetencia, individualDaysInMonth, entries, correcoes.data, individualMedical.atestados]);
 
   const handleIndividualCompanyChange = (companyId: string) => {
     setIndividualCompanyId(companyId);
@@ -472,15 +479,19 @@ const RelatorioVRPage: React.FC = () => {
   const handleIndividualGenerate = async () => {
     if (!session?.user?.id) return toast.error('Sessão administrativa expirada. Entre novamente.');
     if (!individualEmployee) return toast.error('Selecione um funcionário.');
+    if (individualMedical.loading || individualMedical.error) return toast.error(individualMedical.error || 'Consultando atestados.');
+    if ((individualMedical.pendentesPorFuncionario[individualEmployee.id] || 0) > 0) return toast.error('Revise as datas dos atestados deste funcionário antes da emissão individual.');
     if (individualEmployee.status !== 'ativo' || !individualEmployee.vrAtivo) return toast.error('Funcionário não está ativo com VR habilitado.');
     const admission = getVRAdmissionCalculation(individualEmployee, individualCompetencia);
     if (!admission.eligible) return toast.info('Funcionário ainda não admitido nesta competência.');
 
+    if (operador.loading || !operador.nome?.trim()) return toast.error('Operador sem nome completo no perfil.');
     setIndividualGenerating(true);
     try {
       const pool = buildEntryPool([individualEmployee.companyId], individualCompetencia);
-      const rowBase = buildVRReportRows([individualEmployee], pool, getWorkingDays(individualCompetencia), individualCompetencia)[0];
+      const rowBase = buildVRReportRows([individualEmployee], pool, getWorkingDays(individualCompetencia), individualCompetencia, [], individualMedical.atestados)[0];
       if (!rowBase) return toast.info('Funcionário ainda não admitido nesta competência.');
+      if (rowBase.pendenciaConferencia) throw new Error('Faltas ainda não conferidas no ponto. Não é seguro emitir o recibo individual.');
       const row = applyCorrection(rowBase, individualEmployee.companyId, individualCompetencia);
       const company = companies.find(item => item.id === individualEmployee.companyId);
       if (!company) throw new Error('Empresa do funcionário não encontrada.');
@@ -550,6 +561,29 @@ const RelatorioVRPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      <section aria-label="Conferência integrada de VR" className="rounded-xl border border-violet-400/30 bg-violet-500/5 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold">Recibos e conferência de VR</p>
+            <p className="text-xs text-muted-foreground">
+              Atestados e faltas cruzados com o fechamento de {getPreviousCompetencia(competencia)}.
+              {' '}{medical.loading ? 'Verificando documentos...' :
+                medical.error ? 'Falha ao conferir os documentos médicos.' :
+                medical.documentosPendentes > 0 ? `${medical.documentosPendentes} documento(s) sem período comprovado — exigem validação antes do pagamento.` :
+                `Documentos médicos identificados: ${medical.documentosEmDias} com duração em dias, ${medical.documentosEmHoras} em horas, ${medical.documentosSemDuracao} sem duração explícita; ${medical.documentosContabilidade} referência(s) na contabilidade.`}
+            </p>
+          </div>
+          <button type="button" aria-expanded={showConsolidado}
+            className="flex min-h-16 min-w-44 flex-col items-center justify-center rounded-xl border border-amber-400/60 bg-amber-400/10 px-4 py-2 text-sm font-bold text-amber-300 hover:bg-amber-400/20"
+            onClick={() => setShowConsolidado(v => !v)}>
+            <FileSpreadsheet className="mb-1 h-5 w-5" />
+            {showConsolidado ? 'Ocultar' : 'Ver'} consolidado VR
+          </button>
+        </div>
+      </section>
+      <BenefitMedicalReview tipo="vr" competencia={competencia} />
+      {showConsolidado && <ConsolidadoBeneficiosPage key={`vr-${competencia}`} tipo="vr" embutido competenciaInicial={competencia} />}
 
       <div className="rounded-2xl border border-border bg-card p-4">
         <div className="grid gap-3 lg:grid-cols-[1.2fr_.8fr_1fr_auto] lg:items-end">
