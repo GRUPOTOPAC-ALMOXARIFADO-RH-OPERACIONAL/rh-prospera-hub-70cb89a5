@@ -566,7 +566,7 @@ const MigracaoDN4Page: React.FC = () => {
         errors: string[];
       }> = [];
 
-      type ClientTargetTable = 'clientes_fat' | 'clientes' | 'clientes_faturamento';
+      type ClientTargetTable = 'clientes_fat' | 'clientes_faturamento';
 
       const isMissingTableError = (error: any) =>
         /could not find the table|schema cache|does not exist|relation .* does not exist/i.test(
@@ -574,19 +574,13 @@ const MigracaoDN4Page: React.FC = () => {
         );
 
       const tableExists = async (table: ClientTargetTable) => {
-        const probePayload =
-          table === 'clientes_faturamento'
-            ? ({ status: 'ativo' } as Record<string, unknown>)
-            : ({ status: 'ativo' } as Record<string, unknown>);
-        const { error } = await supabase
-          .from(table as any)
-          .update(probePayload as any)
-          .eq('id', '00000000-0000-0000-0000-000000000000');
+        const { error } = await supabase.from(table).select('id').limit(1);
         if (!error) return true;
-        return !isMissingTableError(error);
+        if (isMissingTableError(error)) return false;
+        throw error;
       };
 
-      const orderedTargets: ClientTargetTable[] = ['clientes_fat', 'clientes', 'clientes_faturamento'];
+      const orderedTargets: ClientTargetTable[] = ['clientes_fat', 'clientes_faturamento'];
       const availableTargets: ClientTargetTable[] = [];
       for (const table of orderedTargets) {
         if (await tableExists(table)) availableTargets.push(table);
@@ -594,7 +588,7 @@ const MigracaoDN4Page: React.FC = () => {
 
       if (!availableTargets.length) {
         throw new Error(
-          'Nenhuma tabela de clientes disponivel (clientes_fat/clientes/clientes_faturamento).',
+          'Nenhuma tabela de clientes disponivel (clientes_fat/clientes_faturamento).',
         );
       }
 
@@ -604,9 +598,8 @@ const MigracaoDN4Page: React.FC = () => {
       const getDocField = (table: ClientTargetTable) =>
         table === 'clientes_faturamento' ? 'cpf_cnpj' : 'cnpj_cpf';
 
-      const getNameField = (table: ClientTargetTable) => {
+      const getNameField = (table: ClientTargetTable): 'nome_razao_social' | 'razao_social' => {
         if (table === 'clientes_faturamento') return 'nome_razao_social';
-        if (table === 'clientes') return 'nome';
         return 'razao_social';
       };
 
@@ -642,23 +635,6 @@ const MigracaoDN4Page: React.FC = () => {
             empresa_origem: legacy.empresa_origem || null,
             filial_origem: legacy.filial_origem || null,
             status: legacy.status || fat.status || 'ativo',
-          };
-        }
-
-        if (table === 'clientes') {
-          return {
-            nome: fat.razao_social,
-            razao_social: fat.razao_social,
-            nome_fantasia: fat.nome_fantasia || fat.razao_social,
-            cnpj_cpf: fat.cnpj_cpf || null,
-            cpf_cnpj: fat.cnpj_cpf || null,
-            inscricao_estadual: fat.inscricao_estadual || null,
-            endereco: fat.endereco || null,
-            cidade: fat.cidade || null,
-            uf: fat.uf || null,
-            cep: fat.cep || null,
-            status: fat.status || 'ativo',
-            observacoes: fat.observacoes || null,
           };
         }
 
@@ -705,11 +681,10 @@ const MigracaoDN4Page: React.FC = () => {
       const existingByName = new Map<string, any>();
 
       for (const chunk of toChunk(documents, 250)) {
-        const docField = getDocField(primaryTarget);
-        const { data } = await supabase
-          .from(primaryTarget as any)
-          .select('*')
-          .in(docField as any, chunk as any);
+        const { data, error } = primaryTarget === 'clientes_fat'
+          ? await supabase.from('clientes_fat').select('*').in('cnpj_cpf', chunk)
+          : await supabase.from('clientes_faturamento').select('*').in('cpf_cnpj', chunk);
+        if (error) throw error;
         (data || []).forEach((item: any) => {
           const doc = getRowDoc(primaryTarget, item);
           if (doc && !existingByDoc.has(doc)) existingByDoc.set(doc, item);
@@ -719,11 +694,10 @@ const MigracaoDN4Page: React.FC = () => {
       }
 
       for (const chunk of toChunk(names, 250)) {
-        const nameField = getNameField(primaryTarget);
-        const { data } = await supabase
-          .from(primaryTarget as any)
-          .select('*')
-          .in(nameField as any, chunk as any);
+        const { data, error } = primaryTarget === 'clientes_fat'
+          ? await supabase.from('clientes_fat').select('*').in('razao_social', chunk)
+          : await supabase.from('clientes_faturamento').select('*').in('nome_razao_social', chunk);
+        if (error) throw error;
         (data || []).forEach((item: any) => {
           const doc = getRowDoc(primaryTarget, item);
           if (doc && !existingByDoc.has(doc)) existingByDoc.set(doc, item);
@@ -796,7 +770,7 @@ const MigracaoDN4Page: React.FC = () => {
         if (!existing && nameKey) {
           const nameField = getNameField(primaryTarget);
           const { data: fallbackByName } = await supabase
-            .from(primaryTarget as any)
+            .from(primaryTarget)
             .select('*')
             .ilike(nameField as any, String(payload[nameField] || basePayload.razao_social))
             .order('created_at', { ascending: true })
@@ -817,7 +791,7 @@ const MigracaoDN4Page: React.FC = () => {
             }
           });
           const { error: updateError } = await supabase
-            .from(primaryTarget as any)
+            .from(primaryTarget)
             .update(mergedPayload as any)
             .eq('id', existing.id);
           if (updateError) {
@@ -838,7 +812,7 @@ const MigracaoDN4Page: React.FC = () => {
               let mirrorExisting: any = null;
               if (mirrorDoc) {
                 const { data } = await supabase
-                  .from(mirrorTable as any)
+                  .from(mirrorTable)
                   .select('id')
                   .eq(mirrorDocField as any, mirrorDoc)
                   .limit(1);
@@ -846,7 +820,7 @@ const MigracaoDN4Page: React.FC = () => {
               }
               if (!mirrorExisting && mirrorName) {
                 const { data } = await supabase
-                  .from(mirrorTable as any)
+                  .from(mirrorTable)
                   .select('id')
                   .ilike(mirrorNameField as any, String(mirrorPayload[mirrorNameField]))
                   .limit(1);
@@ -854,11 +828,11 @@ const MigracaoDN4Page: React.FC = () => {
               }
               if (mirrorExisting?.id) {
                 await supabase
-                  .from(mirrorTable as any)
+                  .from(mirrorTable)
                   .update(mirrorPayload as any)
                   .eq('id', mirrorExisting.id);
               } else {
-                await supabase.from(mirrorTable as any).insert(mirrorPayload as any);
+                await supabase.from(mirrorTable).insert(mirrorPayload as any);
               }
             } catch (mirrorError: any) {
               if (!isMissingTableError(mirrorError)) {
@@ -898,7 +872,7 @@ const MigracaoDN4Page: React.FC = () => {
         }
 
         const { data: inserted, error: insertError } = await supabase
-          .from(primaryTarget as any)
+          .from(primaryTarget)
           .insert(payload as any)
           .select('*')
           .single();
@@ -928,7 +902,7 @@ const MigracaoDN4Page: React.FC = () => {
             let mirrorExisting: any = null;
             if (mirrorDoc) {
               const { data } = await supabase
-                .from(mirrorTable as any)
+                .from(mirrorTable)
                 .select('id')
                 .eq(mirrorDocField as any, mirrorDoc)
                 .limit(1);
@@ -936,7 +910,7 @@ const MigracaoDN4Page: React.FC = () => {
             }
             if (!mirrorExisting && mirrorName) {
               const { data } = await supabase
-                .from(mirrorTable as any)
+                .from(mirrorTable)
                 .select('id')
                 .ilike(mirrorNameField as any, String(mirrorPayload[mirrorNameField]))
                 .limit(1);
@@ -945,11 +919,11 @@ const MigracaoDN4Page: React.FC = () => {
 
             if (mirrorExisting?.id) {
               await supabase
-                .from(mirrorTable as any)
+                .from(mirrorTable)
                 .update(mirrorPayload as any)
                 .eq('id', mirrorExisting.id);
             } else {
-              await supabase.from(mirrorTable as any).insert(mirrorPayload as any);
+              await supabase.from(mirrorTable).insert(mirrorPayload as any);
             }
           } catch (mirrorError: any) {
             if (!isMissingTableError(mirrorError)) {
