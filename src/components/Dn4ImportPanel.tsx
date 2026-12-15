@@ -224,7 +224,7 @@ const matrixToReportRows = (matrix: unknown[][], fileName: string, sheetName: st
   return records;
 };
 
-const sheetToRecords = (XLSX: any, sheet: any, fileName: string, sheetName: string) => {
+const sheetToRecords = (XLSX: typeof import('xlsx'), sheet: import('xlsx').WorkSheet, fileName: string, sheetName: string) => {
   const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '', raw: false });
   const dn4Rows = matrixToReportRows(matrix, fileName, sheetName);
   if (dn4Rows.length) return { rows: dn4Rows, tipo: 'Relatório sintético DN4' };
