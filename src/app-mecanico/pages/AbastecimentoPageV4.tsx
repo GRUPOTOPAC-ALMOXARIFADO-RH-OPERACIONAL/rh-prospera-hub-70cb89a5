@@ -440,7 +440,14 @@ export default function AbastecimentoPageV4() {
     if (!pdfCache) return;
     const file = new File([pdfCache.blob], pdfCache.fileName, { type: "application/pdf" });
     if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
-      await navigator.share({ title: "Comprovante de abastecimento TOPAC", files: [file] });
+      try {
+        await navigator.share({ title: "Comprovante de abastecimento TOPAC", files: [file] });
+      } catch (error) {
+        if (!(error instanceof Error && error.name === "AbortError")) {
+          toast.warning("Compartilhamento indisponível. Baixe o comprovante e envie manualmente.");
+          downloadPdf();
+        }
+      }
     } else {
       downloadPdf();
     }
@@ -526,7 +533,7 @@ export default function AbastecimentoPageV4() {
     {step === "ok" && receipt && <Card className="space-y-4 border-emerald-500/30 p-5">
       <div className="flex items-center gap-3 text-emerald-500"><CheckCircle2 className="h-9 w-9" /><div><h2 className="text-lg font-bold">Abastecimento concluído</h2><p className="text-xs text-muted-foreground">Bomba, painel, recibo do posto e GPS foram salvos.</p></div></div>
       <RequestSummary auth={autorizacao!} posto={postoAtual} />
-      {pdfCache && <div className="grid grid-cols-3 gap-2"><Button variant="outline" onClick={viewPdf}><Eye className="h-4 w-4" /></Button><Button variant="outline" onClick={downloadPdf}><FileDown className="h-4 w-4" /></Button><Button variant="outline" onClick={() => void sharePdf()}><Share2 className="h-4 w-4" /></Button></div>}
+      {pdfCache && <div className="grid grid-cols-3 gap-2"><Button variant="outline" aria-label="Visualizar PDF" onClick={viewPdf}><Eye className="h-4 w-4" /></Button><Button variant="outline" aria-label="Baixar PDF" onClick={downloadPdf}><FileDown className="h-4 w-4" /></Button><Button variant="outline" aria-label="Compartilhar PDF" onClick={() => void sharePdf()}><Share2 className="h-4 w-4" /></Button></div>}
       <Button className="w-full" variant="outline" onClick={novaSolicitacao}>Voltar</Button>
     </Card>}
 
