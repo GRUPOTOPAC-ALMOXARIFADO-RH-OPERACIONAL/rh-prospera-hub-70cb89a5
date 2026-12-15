@@ -89,7 +89,7 @@ export default function AcessosExternosPage() {
       email,
       observacoes: JSON.stringify({ telefone, atualizado_em: new Date().toISOString() }),
       empresa: empresa?.name || null,
-      filial: empresa?.cidade || null,
+      filial: empresa?.city || null,
       funcao: funcionario.cargo || null,
       funcionario_id: funcionario.id,
       perfil_acesso: item.perfil,
