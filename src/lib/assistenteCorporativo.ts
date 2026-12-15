@@ -1,5 +1,5 @@
 import type { Company, Employee, MonthlyEntry } from '@/types/database';
-import { asoStatus, calcTotalFuncionario, feriasStatus, formatCurrency } from '@/lib/calculations';
+import { asoStatus, calcTotalFuncionario, calcINSS, calcFGTS, feriasStatus, formatCurrency } from '@/lib/calculations';
 import {
   daysUntilOperationalClosing,
   greetingForNow,
@@ -100,8 +100,8 @@ export const buildCorporateSnapshot = ({
         const calc = calcTotalFuncionario(employee, entry);
         acc.folhaBruta += calc.proventos;
         acc.folhaLiquida += calc.liquido;
-        acc.inss += calc.inss;
-        acc.fgts += calc.fgts;
+        acc.inss += calcINSS(Math.max(0, calc.proventos));
+        acc.fgts += calcFGTS(Math.max(0, calc.proventos));
       } else {
         acc.folhaBruta += Number(employee.salarioBase) || 0;
         acc.folhaLiquida += Number(employee.salarioBase) || 0;
