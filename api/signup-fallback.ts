@@ -49,10 +49,10 @@ export default async function handler(req: any, res?: any) {
   }
 
   // Mesmo Supabase do Estoque Interno e do cliente publicado; evitar env legada de outro projeto.
-  const supabaseUrl = 'https://djfjnxmbvjgweqzjvqtr.supabase.co';
+  const supabaseUrl = process.env.SUPABASE_URL || '';
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-  if (!supabaseUrl || !serviceRoleKey) {
+  if (supabaseUrl !== 'https://zlzydfdcirdbfbyaiyzk.supabase.co' || !serviceRoleKey) {
     return send({ ok: false, error: 'missing_service_role_env' }, 500);
   }
 
