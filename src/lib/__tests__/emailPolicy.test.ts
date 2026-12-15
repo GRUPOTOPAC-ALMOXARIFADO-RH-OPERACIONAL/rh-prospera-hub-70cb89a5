@@ -6,6 +6,10 @@ import {
   DAPHINE_RH_SIGNATURE,
   DAPHINE_RH_EMAIL,
   withDaphineCc,
+  GOIANIA_ADMIN,
+  GOIANIA_ACCOUNTING,
+  ACCOUNTING_VANESSA,
+  ACCOUNTING_MARISA,
 } from '@/lib/emailPolicy';
 
 describe('applyTopacEmailPolicy', () => {
@@ -64,6 +68,7 @@ describe('applyTopacEmailPolicy', () => {
       body: 'Conteúdo operacional',
       cc: ['operacao@topac.com.br', DAPHINE_RH_EMAIL],
       institutional: false,
+      goiania: false,
     });
   });
 
@@ -76,5 +81,54 @@ describe('applyTopacEmailPolicy', () => {
     expect(withDaphineCc([DAPHINE_RH_EMAIL], ['robson@topac.com.br'])).toEqual(['robson@topac.com.br']);
     const result = applyTopacEmailPolicy({ to: [DAPHINE_RH_EMAIL], cc: [], subject: 'Aviso', body: 'Olá.' });
     expect(result.cc).not.toContain(DAPHINE_RH_EMAIL);
+  });
+});
+
+
+describe('separação da contabilidade de Goiânia', () => {
+  it('encaminha rescisão de Goiânia à contabilidade correta sem duplicar cópias', () => {
+    const result = applyTopacEmailPolicy({
+      subject: 'Rescisão - TOPAC Goiânia',
+      to: [ACCOUNTING_VANESSA],
+      cc: [GOIANIA_ADMIN, GOIANIA_ADMIN, DAPHINE_RH_EMAIL],
+      body: 'Solicitação de teste',
+    });
+    expect(result.goiania).toBe(true);
+    expect(result.to).toEqual([GOIANIA_ACCOUNTING]);
+    expect(result.cc).not.toContain(ACCOUNTING_MARISA);
+    expect(result.cc.filter(email => email === GOIANIA_ADMIN)).toHaveLength(1);
+    expect(result.cc).toEqual(expect.arrayContaining([...TOPAC_REPORT_CC]));
+  });
+
+  it('mantém destinatários da Matriz em rescisões que não são de Goiânia', () => {
+    const result = applyTopacEmailPolicy({
+      subject: 'Rescisão - TOPAC Matriz',
+      to: [ACCOUNTING_VANESSA],
+    });
+    expect(result.goiania).toBe(false);
+    expect(result.to).toEqual([ACCOUNTING_VANESSA]);
+    expect(result.cc).toContain(ACCOUNTING_MARISA);
+    expect(result.cc).not.toContain(GOIANIA_ADMIN);
+  });
+
+  it('inclui a contabilidade de Goiânia no apontamento, sem duplicar destinatários', () => {
+    const result = applyTopacEmailPolicy({
+      subject: 'Apontamento GYN',
+      to: [GOIANIA_ACCOUNTING, GOIANIA_ACCOUNTING],
+    });
+    expect(result.to).toEqual([GOIANIA_ACCOUNTING]);
+    expect(result.cc).toContain(GOIANIA_ADMIN);
+  });
+  it('mantém a política estável quando o modal aplica as regras duas vezes', () => {
+    const input = { subject: 'Rescisão Goiânia', body: 'Teste', to: [ACCOUNTING_VANESSA], senderEmail: DAPHINE_RH_EMAIL };
+    const first = applyTopacEmailPolicy(input);
+    expect(applyTopacEmailPolicy({ ...input, to: first.to, cc: first.cc, body: first.body })).toEqual(first);
+  });
+
+  it('não reintroduz o endereço contábil descontinuado em To ou CC', () => {
+    const removed = 'lucilene' + '@aatconsultoria.com.br';
+    const result = applyTopacEmailPolicy({ to: [removed], cc: [removed] });
+    expect(result.to).toEqual([]);
+    expect(result.cc).not.toContain(removed);
   });
 });
