@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import EmployeeDetailPage from '@/pages/EmployeeDetailPage';
 import { useApp } from '@/context/AppContext';
+import { defaultConfig } from '@/context/AppContextValue';
+import type { Employee } from '@/types/database';
 
 vi.mock('react-router-dom', () => ({
   useParams: () => ({ id: 'funcionario-1' }),
@@ -29,10 +31,12 @@ vi.mock('@/lib/documentoHistorico', () => ({
   marcarComoEnviado: vi.fn(),
 }));
 
-const employee = {
+const employee: Employee = {
   id: 'funcionario-1', companyId: 'empresa-1', name: 'Ilma Mendes', cargo: 'Auxiliar', status: 'ativo',
   observacoes: '', dataAdmissao: '2024-01-01', dataExameMedico: '2026-01-01', salarioBase: 0,
   vrAtivo: false, vrDiario: 0, vaAtivo: false, vaMensal: 0, vtAtivo: false, vtDiario: 0,
+  registro: '', matriculaEsocial: '', cpf: '', rg: '', categoria: 'operacional', dataNascimento: '', setorGhe: '', cpfPendenteAcesso: false,
+  insalubridadeAtiva: false, insalubridadeValor: 0, telefone: '', celular: '', email: '', endereco: '', pix: '', banco: '', agencia: '', conta: '',
 };
 
 describe('observações gerais do Histórico Documental', () => {
@@ -42,10 +46,13 @@ describe('observações gerais do Histórico Documental', () => {
     const updateEmployee = vi.fn().mockResolvedValue({ ok: true });
     vi.mocked(useApp).mockReturnValue({
       employees: [employee],
-      companies: [{ id: 'empresa-1', name: 'TOPAC Goiânia' }],
+      companies: [{ id: 'empresa-1', name: 'TOPAC Goiânia', codigo: 'topac-gyn', cnpj: '', city: 'Goiânia', status: 'ativa', notes: '' }],
+      isAuthenticated: false, loading: false, userRole: null, userRoles: [], roleLoading: false,
+      logout: vi.fn(), refreshData: vi.fn(), entries: [], setEntries: vi.fn(), getOrCreateEntries: vi.fn(), updateEntry: vi.fn(), deleteEntry: vi.fn(), refreshEntries: vi.fn(),
+      fechamentos: [], setFechamentos: vi.fn(), getFechamento: vi.fn(), updateFechamento: vi.fn(), config: defaultConfig, setConfig: vi.fn(), deliveries: [], addDelivery: vi.fn(), benefitReports: [], addBenefitReport: vi.fn(), dataLoading: false,
       updateEmployee,
       session: null,
-    } as ReturnType<typeof useApp>);
+    });
 
     render(<EmployeeDetailPage />);
     fireEvent.click(screen.getByRole('button', { name: 'Histórico Documental' }));
