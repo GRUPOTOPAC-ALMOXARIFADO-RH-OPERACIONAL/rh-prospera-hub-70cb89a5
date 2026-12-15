@@ -16,7 +16,7 @@ it('gera recibo PDF com dados e as duas fotos', async () => {
     combustivel: 'Diesel S10', valor: '250,00', litros: '40,000', precoLitro: '6,250', km: '123456',
     observacao: 'OCR confirmado', fotoBombaUrl: testImage, fotoPainelUrl: testImage, createdAt: new Date('2026-06-10T12:30:00Z'),
   });
-  const pdf = await getDocument({ data: await toBytes(blob), disableWorker: true }).promise;
+  const pdf = await getDocument({ data: await toBytes(blob) }).promise;
   const content = await (await pdf.getPage(1)).getTextContent();
   const text = content.items.map(item => 'str' in item ? item.str : '').join(' ');
 
