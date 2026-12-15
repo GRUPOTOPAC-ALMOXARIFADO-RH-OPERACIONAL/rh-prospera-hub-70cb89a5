@@ -32,7 +32,8 @@ interface NavItem {
 const SoftwareLayout: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { userRoles, currentUser } = useApp();
+  const { userRoles, session } = useApp();
+  const currentUser = session?.user;
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [notifications, setNotifications] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
