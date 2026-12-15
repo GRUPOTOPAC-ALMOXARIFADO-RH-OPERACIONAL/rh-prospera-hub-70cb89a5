@@ -174,7 +174,8 @@ const RescisaoPage: React.FC = () => {
       }
       setFeriasLoading(true);
       const columns = 'id, periodo_aquisitivo_inicio, periodo_aquisitivo_fim, periodo_gozo_inicio, periodo_gozo_fim, dias_ferias, dias_abono, status, status_pagamento';
-      let result = await supabase.from('ferias_avisos').select(columns).eq('funcionario_id', empId).order('periodo_gozo_inicio', { ascending: true });
+      const first = await supabase.from('ferias_avisos').select(columns).eq('funcionario_id', empId).order('periodo_gozo_inicio', { ascending: true });
+      let result: { data: Array<Omit<NonNullable<typeof first.data>[number], 'dias_abono'> & { dias_abono?: number }> | null; error: typeof first.error } = first;
       if (result.error && isMissingColumn(result.error, 'dias_abono')) {
         result = await supabase.from('ferias_avisos')
           .select('id, periodo_aquisitivo_inicio, periodo_aquisitivo_fim, periodo_gozo_inicio, periodo_gozo_fim, dias_ferias, status, status_pagamento')
