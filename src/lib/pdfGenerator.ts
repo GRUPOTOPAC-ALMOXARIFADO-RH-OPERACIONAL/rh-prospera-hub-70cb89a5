@@ -460,6 +460,13 @@ const gerarAutorizacaoExameGoianiaPdf = (d: FichaASOData): { blob: Blob; fileNam
   doc.line(x + 12, confinadoY, x + 12, confinadoY + 15);
   write(`REALIZARA EXAMES P/ TRABALHO EM ESPACO CONFINADO      ${d.espacoConfinado ? '( X ) SIM  (   ) NAO' : '(   ) SIM  ( X ) NAO'}`, x + 14, confinadoY + 8.8, { size: 10.2, maxWidth: 152 });
 
+  // Preserve the clinic template; explicitly requested toxicology must not disappear from the guide.
+  if (d.toxicologico) {
+    const toxY = row(9);
+    doc.line(x + 12, toxY, x + 12, toxY + 9);
+    write('REALIZARA EXAME TOXICOLOGICO     ( X ) SIM', x + 14, toxY + 6, { size: 10.2 });
+  }
+
   const centralY = row(40);
   write('CENTRAL DE AGENDAMENTO TEL: (11) 33353200', centerX, centralY + 9, { size: 11, bold: true, align: 'center' });
   write('E-MAIL: ', centerX - 38, centralY + 15, { size: 10.6, bold: true, align: 'left' });
