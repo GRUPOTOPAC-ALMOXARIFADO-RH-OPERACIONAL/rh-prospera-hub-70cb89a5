@@ -227,7 +227,7 @@ async function callLovable(apiKey: string, image: string, prompt: string, isPane
 }
 
 async function callVercelFallback(source: string, tipo: string) {
-  if (!source.startsWith("https://djfjnxmbvjgweqzjvqtr.supabase.co/storage/v1/object/public/")) return null;
+  if (!source.startsWith("https://") || !allowedImage(source)) return null;
   const token = Deno.env.get("TOPAC_OCR_INTERNAL_TOKEN");
   if (!token || token.length < 32) return null;
   try {
