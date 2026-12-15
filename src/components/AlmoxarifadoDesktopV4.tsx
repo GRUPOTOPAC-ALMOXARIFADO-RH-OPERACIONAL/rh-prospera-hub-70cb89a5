@@ -118,7 +118,7 @@ const AlmoxarifadoDesktopV4: React.FC<Props> = ({ isAdmin = false }) => {
         .filter((employee: any) => employee.status === 'ativo' || employee.ativo === true)
         .filter((employee: any) => {
           const employeeName = name(employee).toUpperCase();
-          const companyName = String(company(employee)?.name || company(employee)?.nome || '').toUpperCase();
+          const companyName = String(company(employee)?.name || '').toUpperCase();
           if (
             employeeName.includes('ANTÔNIO CARLOS') ||
             employeeName.includes('ANTONIO CARLOS') ||
@@ -234,7 +234,7 @@ const AlmoxarifadoDesktopV4: React.FC<Props> = ({ isAdmin = false }) => {
       const responsibleName = user?.user_metadata?.nome_completo || user?.user_metadata?.full_name || user?.user_metadata?.name;
       const snapshot = {
         employee: person ? name(person) : 'Funcionário',
-        company: employeeCompany?.name || employeeCompany?.nome || 'Não informada',
+        company: employeeCompany?.name || 'Não informada',
         responsible: [responsibleName, user?.email].filter(Boolean).join(' — ') || 'Não informado',
         note: observations,
         items: cart.map(item => ({ codigo: item.codigo, nome: item.nome, quantidade: item.quantidade })),
@@ -346,7 +346,7 @@ const AlmoxarifadoDesktopV4: React.FC<Props> = ({ isAdmin = false }) => {
           protocol: row.protocolo,
           createdAt: row.created_at,
           employee: row.funcionario_nome || (person ? name(person) : 'Não informado'),
-          company: destination?.name || destination?.nome || 'Não informada',
+          company: destination?.name || 'Não informada',
           responsible: 'Conforme registro de emissão',
           note: row.observacoes || '',
           originalText: free.texto_original || '',
@@ -372,7 +372,7 @@ const AlmoxarifadoDesktopV4: React.FC<Props> = ({ isAdmin = false }) => {
         protocol: row.protocolo,
         createdAt: row.created_at,
         employee: row.funcionario_nome || (person ? name(person) : 'Não informado'),
-        company: destination?.name || destination?.nome || 'Não informada',
+        company: destination?.name || 'Não informada',
         // Nunca atribuir uma retirada antiga ao usuário que está reimprimindo.
         responsible: responsibleResult.data?.responsavel_liberacao || 'Não informado no registro',
         note: row.observacoes || '',
