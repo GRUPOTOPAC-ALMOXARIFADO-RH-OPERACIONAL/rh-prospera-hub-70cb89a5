@@ -8,6 +8,9 @@ export const ACCOUNTING_VANESSA = 'dp@aatconsultoria.com.br' as const;
 export const ACCOUNTING_MARISA = 'marisa@aatconsultoria.com.br' as const;
 export const GOIANIA_ADMIN = 'adm.gyn@topac.com.br' as const;
 export const GOIANIA_ACCOUNTING = 'requisicao@incocontabilidade.com.br' as const;
+// Compatibilidade com os nomes exportados antes da separação de Goiânia.
+export const GOIANIA_ADMIN_EMAIL = GOIANIA_ADMIN;
+export const GOIANIA_ACCOUNTING_EMAIL = GOIANIA_ACCOUNTING;
 
 export type EmailPolicyInput = {
   to?: readonly string[];
@@ -60,23 +63,6 @@ export const withDaphineCc = (to: readonly string[] = [], cc: readonly string[] 
   return uniqueEmails([...cc, DAPHINE_RH_EMAIL]).filter((email) => !recipients.includes(email));
 };
 
-const routingText = (input: EmailPolicyInput) => normalize([
-  input.subject,
-  input.body,
-  input.moduleOrigin,
-  ...(input.attachmentNames || []),
-].join(' '));
-
-const isGoianiaContext = (input: EmailPolicyInput) => {
-  const text = routingText(input);
-  return text.includes('goiania') || text.includes('goiana') || /\bgyn\b/.test(text);
-};
-
-const isFechamentoOuApontamento = (input: EmailPolicyInput) => {
-  const text = routingText(input);
-  return text.includes('fechamento') || text.includes('apontamento');
-};
-
 const accountingCcFor = (to: readonly string[] = []) => {
   const recipients = uniqueEmails(to);
   const goesToVanessa = recipients.includes(ACCOUNTING_VANESSA);
@@ -102,7 +88,7 @@ const getPolicyText = (input: EmailPolicyInput) => normalize([
 
 const isGoianiaContext = (input: EmailPolicyInput) => {
   const text = getPolicyText(input);
-  return text.includes('goiania') || text.includes('goiana') || text.includes('gyn') ||
+  return text.includes('goiania') || text.includes('goiana') || /\bgyn\b/.test(text) ||
     uniqueEmails([...(input.to || []), ...(input.cc || [])]).some((email) => email === GOIANIA_ADMIN || email === GOIANIA_ACCOUNTING);
 };
 
@@ -130,21 +116,34 @@ export const applyTopacEmailPolicy = (input: EmailPolicyInput) => {
   }
 
   const accountingCc = accountingCcFor(resolvedTo);
+  const isDaphineRh = uniqueEmails([input.senderEmail || '']).includes(DAPHINE_RH_EMAIL);
   const mandatoryCc = uniqueEmails([
     ...(input.cc || []),
     ...accountingCc,
-    ...(goiania ? [GOIANIA_ADMIN_EMAIL] : []),
     ...(report ? TOPAC_REPORT_CC : []),
     ...(goiania ? [GOIANIA_ADMIN] : []),
     ...(rescisaoGoiania ? TOPAC_REPORT_CC : []),
+    DAPHINE_RH_EMAIL,
+    ...(isDaphineRh ? ['adm.matriz@topac.com.br'] : []),
   ]).filter((email) => !resolvedTo.includes(email));
+
+  if (isDaphineRh) {
+    const content = stripExistingSignature(String(input.body || ''));
+    return {
+      to: resolvedTo,
+      body: `${content}${content ? '\n\n' : ''}${DAPHINE_RH_SIGNATURE}`,
+      cc: mandatoryCc,
+      institutional: false,
+      goiania,
+    };
+  }
 
   if (!report) {
     return {
       to: resolvedTo,
       body: String(input.body || '').trim(),
       cc: mandatoryCc,
-      institutional: accountingCc.length > 0 || rescisaoGoiania || fechamentoOuApontamentoGoiania,
+      institutional: accountingCc.length > 0 || goiania,
       goiania,
     };
   }
