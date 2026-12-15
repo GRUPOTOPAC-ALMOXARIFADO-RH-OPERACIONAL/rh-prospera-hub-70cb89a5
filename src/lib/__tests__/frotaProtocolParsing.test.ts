@@ -23,7 +23,7 @@ describe('Frota PDF parsing', () => {
     expect(parsed.identificacao_ativo).toBe('A10.245');
   });
 
-  it('identifica equipamento por patrimônio e descrição', () => {
+  it('identifica compressor de locação por patrimônio e descrição', () => {
     const parsed = parseVehiclePdfText(`
       EQUIPAMENTO COMPRESSOR
       PATRIMONIO A10.149
@@ -31,7 +31,8 @@ describe('Frota PDF parsing', () => {
       ANO 2024
     `, 'A10.149.pdf');
 
-    expect(parsed.tipo).toBe('equipamento');
+    expect(parsed.tipo).toBe('compressor');
+    expect(parsed.tipo_veiculo).toBe('compressor_locacao');
     expect(parsed.patrimonio).toBe('A10.149');
     expect(parsed.placa).toBe('CUI4B29');
     expect(parsed.ano).toBe('2024');
