@@ -11,12 +11,12 @@ export type ProtocolPrintJob<TGroup, TItem> = {
   copies: readonly [1, 2];
 };
 
-export const createProtocolPrintJobs = <TItem, TGroup extends { itens: TItem[] }>(
+export const createProtocolPrintJobs = <TGroup extends { itens: unknown[] }>(
   groups: TGroup[],
-): Array<ProtocolPrintJob<TGroup, TItem>> => {
+): Array<ProtocolPrintJob<TGroup, TGroup['itens'][number]>> => {
   const count = groups.reduce((total, group) => total + group.itens.length, 0);
   let sequence = 0;
-  return groups.flatMap(group => group.itens.map(item => ({
+  return groups.flatMap(group => (group.itens as TGroup['itens'][number][]).map(item => ({
     group,
     item,
     sequence: ++sequence,
