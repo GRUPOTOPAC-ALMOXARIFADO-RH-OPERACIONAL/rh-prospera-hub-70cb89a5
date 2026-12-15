@@ -292,7 +292,7 @@ const findRgMatches = (text: string): TextMatch<string>[] => findRegexMatches(te
   });
 
 const DATE_SOURCE = '(\\d{1,2}[\\/.-]\\d{1,2}[\\/.-]\\d{2,4})';
-const findDateMatches = (text: string, type: 'birth' | 'admission') => {
+const findDateMatches = (text: string, type: 'birth' | 'admission'): TextMatch<string>[] => {
   const source = type === 'birth'
     ? `\\b(?:data\\s+(?:de\\s+)?nascimento|nascimento|nasceu)\\s*[:\\-]?\\s*${DATE_SOURCE}`
     : `\\b(?:data\\s+(?:de\\s+)?admiss[aã]o|admiss[aã]o|admitir|entra(?:\\s+dia)?|entrada|in[ií]cio)\\s*[:\\-]?\\s*${DATE_SOURCE}`;
@@ -489,17 +489,17 @@ export const interpretarPreCadastroLivre = (rawText: string, options: SmartInter
 
   return {
     empresa: fieldFromMatches(companyMatches, (value) => value.id),
-    nome: fieldFromMatches(nameMatches, normalizeSmartText),
-    cpf: fieldFromMatches(cpfMatches, onlyDigits),
-    rg: fieldFromMatches(rgMatches, onlyDigits),
+    nome: fieldFromMatches<string>(nameMatches, normalizeSmartText),
+    cpf: fieldFromMatches<string>(cpfMatches, onlyDigits),
+    rg: fieldFromMatches<string>(rgMatches, onlyDigits),
     dataNascimento: fieldFromMatches(birthMatches, (value) => value),
     dataAdmissao: fieldFromMatches(admissionMatches, (value) => value),
-    funcao: fieldFromMatches(roleMatches, normalizeSmartText),
-    setorGhe: fieldFromMatches(setorMatches, normalizeSmartText),
-    obraLocal: fieldFromMatches(obraMatches, normalizeSmartText),
+    funcao: fieldFromMatches<string>(roleMatches, normalizeSmartText),
+    setorGhe: fieldFromMatches<string>(setorMatches, normalizeSmartText),
+    obraLocal: fieldFromMatches<string>(obraMatches, normalizeSmartText),
     salario: fieldFromMatches(salaryMatches, (value) => value.toFixed(2)),
     email: fieldFromMatches(emailMatches, (value) => value.toLocaleLowerCase()),
-    celular: fieldFromMatches(phoneMatches, onlyDigits),
+    celular: fieldFromMatches<string>(phoneMatches, onlyDigits),
     vr: fieldFromMatches(vrMatches, benefitKey),
     vt: fieldFromMatches(vtMatches, benefitKey),
     insalubridade: fieldFromMatches(insalubridadeMatches, (value) => value ? '1' : '0'),
