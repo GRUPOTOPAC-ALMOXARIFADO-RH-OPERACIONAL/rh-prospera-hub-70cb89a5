@@ -85,7 +85,7 @@ const FuncionariosPage: React.FC = () => {
   const portalPrefix = location.pathname.startsWith('/filial') ? '/filial' : location.pathname.startsWith('/admin') ? '/admin' : '';
   const isAdminPortal = portalPrefix === '/admin';
   const canManageAdmissionDossier = userRoles?.includes('admin') || userRoles?.includes('diretor_geral');
-  const canUseLaborAssistant = (['admin','diretor_geral','rh','filial'] as const).some((role) => userRoles?.includes(role));
+  const canUseLaborAssistant = (['admin','diretor_geral','filial_matriz','filial_praia','filial_goiania'] as const).some((role) => userRoles?.includes(role));
 
   const [listState, setListState] = usePersistentViewState(`funcionarios:list:${portalPrefix || 'root'}`, {
     search: '',
