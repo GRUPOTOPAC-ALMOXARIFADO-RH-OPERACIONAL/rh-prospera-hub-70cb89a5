@@ -14,6 +14,412 @@ export type Database = {
   }
   public: {
     Tables: {
+      system_access_controls: {
+        Row: {
+          module_key: string
+          label: string
+          restricted: boolean
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          module_key: string
+          label: string
+          restricted?: boolean
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          module_key?: string
+          label?: string
+          restricted?: boolean
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
+      email_envios_log: {
+        Row: {
+          id: string
+          user_id: string | null
+          usuario_nome: string | null
+          email_corporativo_usado: string | null
+          email_remetente: string | null
+          reply_to: string | null
+          provider: string | null
+          modulo_origem: string | null
+          documento_id: string | null
+          documento_nome: string | null
+          destinatarios: string | null
+          cc: string | null
+          assunto: string | null
+          status: string
+          erro: string | null
+          enviado_em: string
+        }
+        Insert: {
+          id?: string
+          user_id?: string | null
+          usuario_nome?: string | null
+          email_corporativo_usado?: string | null
+          email_remetente?: string | null
+          reply_to?: string | null
+          provider?: string | null
+          modulo_origem?: string | null
+          documento_id?: string | null
+          documento_nome?: string | null
+          destinatarios?: string | null
+          cc?: string | null
+          assunto?: string | null
+          status?: string
+          erro?: string | null
+          enviado_em?: string
+        }
+        Update: {
+          id?: string
+          user_id?: string | null
+          usuario_nome?: string | null
+          email_corporativo_usado?: string | null
+          email_remetente?: string | null
+          reply_to?: string | null
+          provider?: string | null
+          modulo_origem?: string | null
+          documento_id?: string | null
+          documento_nome?: string | null
+          destinatarios?: string | null
+          cc?: string | null
+          assunto?: string | null
+          status?: string
+          erro?: string | null
+          enviado_em?: string
+        }
+        Relationships: []
+      }
+      contabilidade_folha_documentos: {
+        Row: {
+          id: string
+          ciclo_id: string
+          portal_upload_id: string | null
+          empresa_id: string
+          funcionario_id: string | null
+          payroll_document_id: string | null
+          pagina: number | null
+          tipo_documento: string | null
+          nome_detectado: string | null
+          cpf_detectado: string | null
+          classificacao: string
+          status: string
+          detalhes: Json
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          ciclo_id: string
+          portal_upload_id?: string | null
+          empresa_id: string
+          funcionario_id?: string | null
+          payroll_document_id?: string | null
+          pagina?: number | null
+          tipo_documento?: string | null
+          nome_detectado?: string | null
+          cpf_detectado?: string | null
+          classificacao?: string
+          status?: string
+          detalhes?: Json
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          ciclo_id?: string
+          portal_upload_id?: string | null
+          empresa_id?: string
+          funcionario_id?: string | null
+          payroll_document_id?: string | null
+          pagina?: number | null
+          tipo_documento?: string | null
+          nome_detectado?: string | null
+          cpf_detectado?: string | null
+          classificacao?: string
+          status?: string
+          detalhes?: Json
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "contabilidade_folha_documentos_ciclo_id_fkey"
+            columns: ["ciclo_id"]
+            isOneToOne: false
+            referencedRelation: "contabilidade_folha_ciclos"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "contabilidade_folha_documentos_empresa_id_fkey"
+            columns: ["empresa_id"]
+            isOneToOne: false
+            referencedRelation: "empresas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "contabilidade_folha_documentos_funcionario_id_fkey"
+            columns: ["funcionario_id"]
+            isOneToOne: false
+            referencedRelation: "funcionarios"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "contabilidade_folha_documentos_payroll_document_id_fkey"
+            columns: ["payroll_document_id"]
+            isOneToOne: false
+            referencedRelation: "payroll_documents"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      clinicas_envios_mensais: {
+        Row: {
+          id: string
+          clinica_id: string
+          empresa_id: string
+          competencia: string
+          tipo_envio: string
+          status: string
+          quantidade_funcionarios: number
+          template_hash: string
+          arquivo_hash: string
+          arquivo_nome: string
+          arquivo_url: string
+          destinatarios: string[]
+          assunto: string
+          corpo: string
+          validacao: Json
+          erro: string
+          gerado_por: string | null
+          conferido_por: string | null
+          enviado_por: string | null
+          gerado_em: string | null
+          conferido_em: string | null
+          enviado_em: string | null
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          clinica_id: string
+          empresa_id: string
+          competencia: string
+          tipo_envio?: string
+          status?: string
+          quantidade_funcionarios?: number
+          template_hash?: string
+          arquivo_hash?: string
+          arquivo_nome?: string
+          arquivo_url?: string
+          destinatarios?: string[]
+          assunto?: string
+          corpo?: string
+          validacao?: Json
+          erro?: string
+          gerado_por?: string | null
+          conferido_por?: string | null
+          enviado_por?: string | null
+          gerado_em?: string | null
+          conferido_em?: string | null
+          enviado_em?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          clinica_id?: string
+          empresa_id?: string
+          competencia?: string
+          tipo_envio?: string
+          status?: string
+          quantidade_funcionarios?: number
+          template_hash?: string
+          arquivo_hash?: string
+          arquivo_nome?: string
+          arquivo_url?: string
+          destinatarios?: string[]
+          assunto?: string
+          corpo?: string
+          validacao?: Json
+          erro?: string
+          gerado_por?: string | null
+          conferido_por?: string | null
+          enviado_por?: string | null
+          gerado_em?: string | null
+          conferido_em?: string | null
+          enviado_em?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "clinicas_envios_mensais_clinica_id_fkey"
+            columns: ["clinica_id"]
+            isOneToOne: false
+            referencedRelation: "clinicas_envio_config"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "clinicas_envios_mensais_empresa_id_fkey"
+            columns: ["empresa_id"]
+            isOneToOne: false
+            referencedRelation: "empresas"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      clinicas_envio_config: {
+        Row: {
+          id: string
+          nome: string
+          codigo: string
+          email_principal: string
+          emails_copia: string[]
+          assunto_padrao: string
+          corpo_padrao: string
+          assinatura: string
+          template_nome: string
+          template_hash: string
+          template_versao: string
+          dia_envio: number
+          ativo: boolean
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          nome: string
+          codigo: string
+          email_principal: string
+          emails_copia?: string[]
+          assunto_padrao: string
+          corpo_padrao: string
+          assinatura?: string
+          template_nome: string
+          template_hash: string
+          template_versao?: string
+          dia_envio?: number
+          ativo?: boolean
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          nome?: string
+          codigo?: string
+          email_principal?: string
+          emails_copia?: string[]
+          assunto_padrao?: string
+          corpo_padrao?: string
+          assinatura?: string
+          template_nome?: string
+          template_hash?: string
+          template_versao?: string
+          dia_envio?: number
+          ativo?: boolean
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      clinicas_empresa_vinculos: {
+        Row: {
+          id: string
+          clinica_id: string
+          empresa_id: string
+          regra_nome_arquivo: string
+          ativo: boolean
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          clinica_id: string
+          empresa_id: string
+          regra_nome_arquivo?: string
+          ativo?: boolean
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          clinica_id?: string
+          empresa_id?: string
+          regra_nome_arquivo?: string
+          ativo?: boolean
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "clinicas_empresa_vinculos_clinica_id_fkey"
+            columns: ["clinica_id"]
+            isOneToOne: false
+            referencedRelation: "clinicas_envio_config"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "clinicas_empresa_vinculos_empresa_id_fkey"
+            columns: ["empresa_id"]
+            isOneToOne: false
+            referencedRelation: "empresas"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      benefit_generations: {
+        Row: {
+          id: string
+          tipo: string
+          company_id: string
+          competencia: string
+          dias_pagos: number
+          data_pagamento: string | null
+          report_snapshot: Json
+          total: number
+          generated_by: string | null
+          generated_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          tipo: string
+          company_id: string
+          competencia: string
+          dias_pagos: number
+          data_pagamento?: string | null
+          report_snapshot?: Json
+          total?: number
+          generated_by?: string | null
+          generated_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          tipo?: string
+          company_id?: string
+          competencia?: string
+          dias_pagos?: number
+          data_pagamento?: string | null
+          report_snapshot?: Json
+          total?: number
+          generated_by?: string | null
+          generated_at?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "benefit_generations_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "empresas"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       abastecimentos: {
         Row: {
           acesso_externo_id: string | null
@@ -1152,6 +1558,8 @@ export type Database = {
           trabalho_altura: boolean | null
           updated_at: string
           user_id: string
+          funcionario_id: string | null
+          company_id: string | null
         }
         Insert: {
           clinica_endereco?: string | null
@@ -1176,6 +1584,8 @@ export type Database = {
           trabalho_altura?: boolean | null
           updated_at?: string
           user_id: string
+          funcionario_id?: string | null
+          company_id?: string | null
         }
         Update: {
           clinica_endereco?: string | null
@@ -1200,8 +1610,25 @@ export type Database = {
           trabalho_altura?: boolean | null
           updated_at?: string
           user_id?: string
+          funcionario_id?: string | null
+          company_id?: string | null
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "aso_agendamentos_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "empresas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "aso_agendamentos_funcionario_id_fkey"
+            columns: ["funcionario_id"]
+            isOneToOne: false
+            referencedRelation: "funcionarios"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       assistente_conversas: {
         Row: {
@@ -2640,6 +3067,12 @@ export type Database = {
           tipo_documento: string
           unidade: string | null
           updated_at: string
+          origem: string | null
+          observacao: string | null
+          nome_arquivo: string | null
+          data_documento: string | null
+          storage_bucket: string | null
+          storage_path: string | null
         }
         Insert: {
           arquivo_assinado_url?: string | null
@@ -2665,6 +3098,12 @@ export type Database = {
           tipo_documento?: string
           unidade?: string | null
           updated_at?: string
+          origem?: string | null
+          observacao?: string | null
+          nome_arquivo?: string | null
+          data_documento?: string | null
+          storage_bucket?: string | null
+          storage_path?: string | null
         }
         Update: {
           arquivo_assinado_url?: string | null
@@ -2690,6 +3129,12 @@ export type Database = {
           tipo_documento?: string
           unidade?: string | null
           updated_at?: string
+          origem?: string | null
+          observacao?: string | null
+          nome_arquivo?: string | null
+          data_documento?: string | null
+          storage_bucket?: string | null
+          storage_path?: string | null
         }
         Relationships: []
       }
@@ -2704,6 +3149,14 @@ export type Database = {
           observacoes: string
           status: string
           updated_at: string
+          razao_social: string | null
+          tipo_logradouro: string | null
+          logradouro: string | null
+          numero: string | null
+          bairro: string | null
+          uf: string | null
+          cep: string | null
+          telefone: string | null
         }
         Insert: {
           cidade?: string
@@ -2715,6 +3168,14 @@ export type Database = {
           observacoes?: string
           status?: string
           updated_at?: string
+          razao_social?: string | null
+          tipo_logradouro?: string | null
+          logradouro?: string | null
+          numero?: string | null
+          bairro?: string | null
+          uf?: string | null
+          cep?: string | null
+          telefone?: string | null
         }
         Update: {
           cidade?: string
@@ -2726,6 +3187,14 @@ export type Database = {
           observacoes?: string
           status?: string
           updated_at?: string
+          razao_social?: string | null
+          tipo_logradouro?: string | null
+          logradouro?: string | null
+          numero?: string | null
+          bairro?: string | null
+          uf?: string | null
+          cep?: string | null
+          telefone?: string | null
         }
         Relationships: []
       }
@@ -3438,6 +3907,8 @@ export type Database = {
           user_id: string
           user_nome: string
           valor_pago: number | null
+          dias_abono: number
+          periodo_aquisitivo_origem: string
         }
         Insert: {
           assinado_pdf_url?: string
@@ -3469,6 +3940,8 @@ export type Database = {
           user_id: string
           user_nome?: string
           valor_pago?: number | null
+          dias_abono?: number
+          periodo_aquisitivo_origem?: string
         }
         Update: {
           assinado_pdf_url?: string
@@ -3500,6 +3973,8 @@ export type Database = {
           user_id?: string
           user_nome?: string
           valor_pago?: number | null
+          dias_abono?: number
+          periodo_aquisitivo_origem?: string
         }
         Relationships: []
       }
@@ -3621,6 +4096,31 @@ export type Database = {
           vr_diario: number
           vt_ativo: boolean
           vt_diario: number
+          empresa_id: string | null
+          salario: number | null
+          data_nascimento: string | null
+          setor_ghe: string | null
+          ativo: boolean | null
+          cpf_pendente_acesso: boolean | null
+          tem_insalubridade: boolean | null
+          valor_insalubridade: number | null
+          data_demissao: string | null
+          banco_codigo: string | null
+          conta_digito: string | null
+          tipo_conta: string | null
+          titular_conta: string | null
+          cpf_titular: string | null
+          tipo_chave_pix: string | null
+          dados_bancarios_origem: string | null
+          dados_bancarios_atualizado_em: string | null
+          excluido_em: string | null
+          excluido_por: string | null
+          exclusao_motivo: string | null
+          exclusao_origem: string | null
+          experiencia_inicio: string | null
+          experiencia_fim: string | null
+          experiencia_fonte: string | null
+          experiencia_atualizado_em: string | null
         }
         Insert: {
           acesso_atualizado_em?: string | null
@@ -3664,6 +4164,31 @@ export type Database = {
           vr_diario?: number
           vt_ativo?: boolean
           vt_diario?: number
+          empresa_id?: string | null
+          salario?: number | null
+          data_nascimento?: string | null
+          setor_ghe?: string | null
+          ativo?: boolean | null
+          cpf_pendente_acesso?: boolean | null
+          tem_insalubridade?: boolean | null
+          valor_insalubridade?: number | null
+          data_demissao?: string | null
+          banco_codigo?: string | null
+          conta_digito?: string | null
+          tipo_conta?: string | null
+          titular_conta?: string | null
+          cpf_titular?: string | null
+          tipo_chave_pix?: string | null
+          dados_bancarios_origem?: string | null
+          dados_bancarios_atualizado_em?: string | null
+          excluido_em?: string | null
+          excluido_por?: string | null
+          exclusao_motivo?: string | null
+          exclusao_origem?: string | null
+          experiencia_inicio?: string | null
+          experiencia_fim?: string | null
+          experiencia_fonte?: string | null
+          experiencia_atualizado_em?: string | null
         }
         Update: {
           acesso_atualizado_em?: string | null
@@ -3707,6 +4232,31 @@ export type Database = {
           vr_diario?: number
           vt_ativo?: boolean
           vt_diario?: number
+          empresa_id?: string | null
+          salario?: number | null
+          data_nascimento?: string | null
+          setor_ghe?: string | null
+          ativo?: boolean | null
+          cpf_pendente_acesso?: boolean | null
+          tem_insalubridade?: boolean | null
+          valor_insalubridade?: number | null
+          data_demissao?: string | null
+          banco_codigo?: string | null
+          conta_digito?: string | null
+          tipo_conta?: string | null
+          titular_conta?: string | null
+          cpf_titular?: string | null
+          tipo_chave_pix?: string | null
+          dados_bancarios_origem?: string | null
+          dados_bancarios_atualizado_em?: string | null
+          excluido_em?: string | null
+          excluido_por?: string | null
+          exclusao_motivo?: string | null
+          exclusao_origem?: string | null
+          experiencia_inicio?: string | null
+          experiencia_fim?: string | null
+          experiencia_fonte?: string | null
+          experiencia_atualizado_em?: string | null
         }
         Relationships: [
           {
@@ -4224,6 +4774,9 @@ export type Database = {
           vr_dias: number
           vt_aplicado: boolean
           vt_desconto: number
+          faltas_datas: Json
+          user_id: string | null
+          he60: number
         }
         Insert: {
           adiantamento?: number
@@ -4258,6 +4811,9 @@ export type Database = {
           vr_dias?: number
           vt_aplicado?: boolean
           vt_desconto?: number
+          faltas_datas?: Json
+          user_id?: string | null
+          he60?: number
         }
         Update: {
           adiantamento?: number
@@ -4292,6 +4848,9 @@ export type Database = {
           vr_dias?: number
           vt_aplicado?: boolean
           vt_desconto?: number
+          faltas_datas?: Json
+          user_id?: string | null
+          he60?: number
         }
         Relationships: [
           {
