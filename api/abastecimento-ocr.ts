@@ -1,8 +1,9 @@
+import { timingSafeEqual } from 'node:crypto';
 import { createWorker } from 'tesseract.js';
 import { getVercelOidcToken } from '@vercel/oidc';
 
 const MODEL = 'google/gemini-2.5-flash';
-const ALLOWED_HOST = 'djfjnxmbvjgweqzjvqtr.supabase.co';
+const ALLOWED_HOST = (() => { try { return new URL(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').host; } catch { return ''; } })();
 const ALLOWED_PATHS = [
   '/storage/v1/object/public/abastecimento-fotos/',
   '/storage/v1/object/public/ponto-veiculo/',
@@ -207,7 +208,7 @@ const parsePanelText = (text: string) => {
 };
 
 const localOcr = async (fileUrl: string, tipo: string) => {
-  const image = await fetch(fileUrl, { headers: { 'User-Agent': 'TOPAC-RH-PRO/1.0' } });
+  const image = await fetch(fileUrl, { redirect: 'error', headers: { 'User-Agent': 'TOPAC-RH-PRO/1.0' } });
   if (!image.ok) throw new Error(`imagem_http_${image.status}`);
   const bytes = Buffer.from(await image.arrayBuffer());
   if (!bytes.length || bytes.length > 12_000_000) throw new Error('imagem_invalida');
@@ -297,6 +298,11 @@ const gatewayOcr = async (fileUrl: string, tipo: string, token: string) => {
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') return send(res, { ok: false, error: 'method_not_allowed' }, 405);
+  const secret = process.env.TOPAC_OCR_INTERNAL_TOKEN || '';
+  if (secret.length < 32) return send(res, { ok: false, error: 'ocr_nao_configurado' }, 503);
+  const got = Buffer.from(String(req.headers?.authorization || ''));
+  const expected = Buffer.from('Bearer ' + secret);
+  if (got.length !== expected.length || !timingSafeEqual(got, expected)) return send(res, { ok: false, error: 'nao_autorizado' }, 401);
   const fileUrl = safeImageUrl(req.body?.fileUrl);
   const tipo = String(req.body?.tipo || 'bomba');
   if (!fileUrl) return send(res, { ok: false, error: 'imagem_invalida' }, 400);
