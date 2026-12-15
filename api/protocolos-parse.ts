@@ -45,8 +45,8 @@ export const parseProtocolContext = (line: string): Partial<Context> => {
 
   const local = cleanLocal(
     compact.match(
-      /(?:\bcanteiro\b(?:\s+(?:da|de|do))?|\blocal\b(?:\s+(?:da|de|do))?|\bobra\b(?:\s+(?:da|de|do))?|\bdestino\b)\s*[:\-]?\s*([A-ZÀ-ÿ0-9][^,;.\n]+?)(?=\s+(?:aos?\s+cuidados?|a\/c|respons[aá]vel|recebedor)\b|[,;.]|$)/i,
-    )?.[1] || '',
+      /(?:\bcanteiro\b(?:\s+(?:da|de|do))?|\blocal\b(?:\s+(?:da|de|do))?|\bdestino\b)\s*[:\-]?\s*([A-ZÀ-ÿ0-9][^,;.\n]+?)(?=\s+(?:aos?\s+cuidados?|a\/c|respons[aá]vel|recebedor)\b|[,;.]|$)/i,
+    )?.[1] || compact.match(/\bobra\b(?:\s+(?:da|de|do))?\s*[:\-]?\s*([A-ZÀ-ÿ0-9][^,;.\n]+?)(?=\s+(?:aos?\s+cuidados?|a\/c|respons[aá]vel|recebedor)\b|[,;.]|$)/i)?.[1] || '',
   );
 
   const responsavel = cleanEntity(
