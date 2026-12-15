@@ -21,7 +21,7 @@ const extractPdfText = async (blob: Blob) => {
   return pages.join(' ');
 };
 
-describe('PDF padrão Audiolife para ASO', () => {
+describe('PDF padrão ASMETRO Goiânia para ASO', () => {
   it('gera a autorização preenchida para funcionário TOPAC real', async () => {
     const { blob, fileName } = gerarAutorizacaoExameAdmissionalPdf({
       empresa: 'TOPAC FILIAL GOIANIA',
@@ -46,7 +46,7 @@ describe('PDF padrão Audiolife para ASO', () => {
     writeFileSync('/tmp/GUIA-ASO-AUDIOLIFE-IGOR-FERREIRA-ABREU.pdf', pdfBytes);
     const text = await extractPdfText(blob);
 
-    expect(fileName).toContain('GUIA ASO AUDIOLIFE - IGOR FERREIRA ABREU');
+    expect(fileName).toContain('GUIA ASMETRO GOIANIA - IGOR FERREIRA ABREU');
     expect(blob.size).toBeGreaterThan(20_000);
     expect(text).toContain('AUTORIZAÇÃO DE EXAMES');
     expect(text).toContain('TOPAC FILIAL GOIANIA');
