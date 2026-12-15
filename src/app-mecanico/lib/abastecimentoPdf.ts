@@ -194,6 +194,22 @@ export async function gerarCupomAbastecimentoPdf(data: AbastecimentoReceiptData)
   const h4 = labelValue("Combustível", data.combustivel || "-", margin + colW + colGap, colW);
   y = yRow2 + Math.max(h3, h4) + 3;
 
+  // Preserve the photo-based proof, and include only numeric fields confirmed by the operator.
+  const numberLabel = (value: number | null | undefined, digits: number) =>
+    typeof value === "number" && Number.isFinite(value)
+      ? value.toLocaleString("pt-BR", { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false })
+      : "-";
+  if ([data.valor, data.litros, data.valorPorLitro, data.kmAtual].some(value => value != null)) {
+    const cellW = (contentW - 3 * 3) / 4;
+    const heights = [
+      labelValue("Valor (R$)", numberLabel(data.valor, 2), margin, cellW),
+      labelValue("Litros", numberLabel(data.litros, 3), margin + cellW + 3, cellW),
+      labelValue("Preço/L (R$)", numberLabel(data.valorPorLitro, 2), margin + 2 * (cellW + 3), cellW),
+      labelValue("KM atual", numberLabel(data.kmAtual, 0), margin + 3 * (cellW + 3), cellW),
+    ];
+    y += Math.max(...heights) + 2;
+  }
+
   if (data.latitude != null && data.longitude != null) {
     pdf.setTextColor(80);
     pdf.setFont("helvetica", "normal");
