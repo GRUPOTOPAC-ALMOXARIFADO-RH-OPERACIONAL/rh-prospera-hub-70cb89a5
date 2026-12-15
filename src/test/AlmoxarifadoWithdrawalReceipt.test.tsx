@@ -71,6 +71,7 @@ afterEach(cleanup);
 async function prepareWithdrawal(note = 'Conferir na entrega') {
   render(<AlmoxarifadoDesktopV4 />);
   fireEvent.click(await screen.findByRole('button', { name: /Registrar retirada/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Retirada com baixa de estoque' }));
   fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'employee-1' } });
   for (const [id, quantity] of [['item-1', '2'], ['item-2', '3']]) {
     fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: id } });
@@ -119,6 +120,7 @@ describe('ficha da retirada registrada no Almoxarifado V4', () => {
     fireEvent.click(screen.getByRole('button', { name: 'FECHAR' }));
     await screen.findByRole('button', { name: /Registrar retirada/ });
     fireEvent.click(screen.getByRole('button', { name: /Registrar retirada/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retirada com baixa de estoque' }));
     expect(screen.getAllByRole('combobox')[0]).toHaveValue('');
     expect(screen.getByPlaceholderText('Observação opcional')).toHaveValue('');
     expect(screen.getByRole('button', { name: 'Confirmar retirada e baixar estoque' })).toBeDisabled();
