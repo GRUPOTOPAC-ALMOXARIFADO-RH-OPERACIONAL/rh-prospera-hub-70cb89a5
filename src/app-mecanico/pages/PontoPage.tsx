@@ -281,8 +281,7 @@ export default function PontoPage() {
     void sincronizarPendentes();
     void atualizarLocalizacao();
 
-    supabase
-      .rpc("app_mecanico_status_dia", { p_acesso_id: mecanico.acesso_id })
+    Promise.resolve(supabase.rpc("app_mecanico_status_dia", { p_acesso_id: mecanico.acesso_id }))
       .then(({ data, error }) => {
         if (!active) return;
         const result = data as unknown as PontoRpcResult | null;
