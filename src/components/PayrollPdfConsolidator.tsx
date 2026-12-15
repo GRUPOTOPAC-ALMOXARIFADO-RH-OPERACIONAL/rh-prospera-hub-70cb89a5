@@ -225,7 +225,8 @@ const extractAmount = (lines: PdfLine[], type: ReportType) => {
 
 const parseFile = async (file: File, type: ReportType): Promise<{ records: PayrollRecord[]; warnings: string[] }> => {
   const buffer = await file.arrayBuffer();
-  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
+  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
+  const pdf = await loadingTask.promise;
   const records: PayrollRecord[] = [];
   const warnings: string[] = [];
 
@@ -246,7 +247,7 @@ const parseFile = async (file: File, type: ReportType): Promise<{ records: Payro
     records.push({ company, employee, role, amount, competence, source: file.name, page: pageNumber });
   }
 
-  await pdf.destroy();
+  await loadingTask.destroy();
   return { records, warnings };
 };
 
