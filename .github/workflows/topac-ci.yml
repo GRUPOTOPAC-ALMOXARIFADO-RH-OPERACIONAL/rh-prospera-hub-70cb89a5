@@ -125,3 +125,52 @@ jobs:
 
       - name: Full unit and integration test suite
         run: npm test
+
+      - name: Build Cloudflare Pages advanced-mode Worker
+        run: |
+          node --input-type=module <<'JS'
+          import { rolldown } from 'rolldown';
+          import { resolve } from 'node:path';
+          import { gzipSync } from 'node:zlib';
+          import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
+          const bundle = await rolldown({
+            input: 'cloudflare/worker.ts',
+            platform: 'node',
+            resolve: { alias: { '@': resolve('src') } },
+            external: [/^node:/],
+          });
+          await bundle.write({ file: 'dist/_worker.js', format: 'esm', inlineDynamicImports: true });
+          await bundle.close();
+          const workerBytes = readFileSync('dist/_worker.js');
+          const gzipBytes = gzipSync(workerBytes).length;
+          if (gzipBytes > 3 * 1024 * 1024) throw new Error('Worker exceeds the free compressed-size budget');
+          // Prevent a new candidate pointing at the retired Supabase project.
+          const legacy = ['djfjnxmbvjgweqzjvqtr','bywsbeurnmbaqhvzluyi'];
+          const files = readdirSync('dist', { recursive: true }).filter(p => /\.js$/.test(p));
+          for (const file of files) {
+            const code = readFileSync('dist/' + file, 'utf8');
+            if (legacy.some(ref => code.includes(ref))) throw new Error('Retired database reference in ' + file);
+          }
+          const { default: worker } = await import('./dist/_worker.js');
+          const env = { SUPABASE_URL: 'https://zlzydfdcirdbfbyaiyzk.supabase.co', ASSETS: { fetch: async () => new Response('asset-ok') } };
+          const check = async (path, status, customEnv = env) => {
+            const response = await worker.fetch(new Request('https://qa.example.test' + path), customEnv);
+            if (response.status !== status) throw new Error(path + ': expected ' + status + ', got ' + response.status);
+          };
+          // No real data, outbound calls or paid providers: only read-only method / routing checks.
+          await check('/', 200);
+          await check('/api/unknown-qa-probe', 501);
+          await check('/api/frota-upload', 405);
+          await check('/api/pre-cadastro-publico', 405);
+          await check('/api/frota-upload', 503, { ...env, VITE_SUPABASE_URL: 'https://wrong.example.test' });
+          writeFileSync('dist/QA_BUILD_COMMIT.txt', process.env.GITHUB_SHA + '\n');
+          console.log('Cloudflare smoke checks: 5/5; compressed Worker:', gzipBytes, 'bytes');
+          JS
+
+      - name: Upload complete Cloudflare Pages QA candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: topac-cloudflare-qa-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
