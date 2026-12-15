@@ -307,7 +307,7 @@ export const generateDetailedFuelPdf = (
   let y = 32;
   addPageHeader(doc, title, periodLabel, page);
 
-  const columns = [
+  const columns: Array<{ label: string; x: number; width: number; align?: 'left' | 'right' }> = [
     { label: 'Data', x: 12, width: 18 },
     { label: 'Hora', x: 31, width: 14 },
     { label: 'Empresa', x: 46, width: 39 },
