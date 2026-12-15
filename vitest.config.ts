@@ -8,9 +8,14 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
-    include: ["src/**/*.{test,spec}.{ts,tsx}"],
+    include: ["src/**/*.{test,spec}.{ts,tsx}", "tests/**/*.{test,spec}.{ts,tsx}"],
   },
   resolve: {
-    alias: { "@": path.resolve(__dirname, "./src") },
+    alias: [
+      { find: "@/lib/payrollDocuments", replacement: path.resolve(__dirname, "./src/lib/payrollDocumentsV3.ts") },
+      { find: "@/lib/payrollPageDocuments", replacement: path.resolve(__dirname, "./src/lib/payrollPageDocumentsCompat.ts") },
+      { find: "@/lib/pdfGenerator", replacement: path.resolve(__dirname, "./src/lib/pdfGeneratorPraia.ts") },
+      { find: "@", replacement: path.resolve(__dirname, "./src") },
+    ],
   },
 });
