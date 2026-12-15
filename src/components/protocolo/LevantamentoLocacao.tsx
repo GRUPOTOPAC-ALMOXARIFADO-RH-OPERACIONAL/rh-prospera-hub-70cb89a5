@@ -528,7 +528,7 @@ const LevantamentoLocacao: React.FC = () => {
                   {categoria === 'veiculo' && <><td className="px-3 py-3">{renderAlertBadge(asset?.vencimento_ipva)}<div className="mt-1 text-[10px] text-muted-foreground">{formatDate(asset?.vencimento_ipva)}</div></td><td className="px-3 py-3">{renderAlertBadge(asset?.vencimento_licenciamento)}<div className="mt-1 text-[10px] text-muted-foreground">{formatDate(asset?.vencimento_licenciamento)}</div></td></>}
                   <td className="px-3 py-3"><Badge variant="outline" className={statusClasses[rowStatus]}>{statusLabel[rowStatus]}</Badge></td>
                   <td className="px-3 py-3">
-                    <select value={rowStatus} disabled={updatingId === row.id} onChange={(event) => void updateStatus(row, event.target.value as StatusLocacao)} className="h-9 rounded-lg border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-primary">
+                    <select value={rowStatus} disabled={updatingId === row.id} onChange={(event) => solicitarAlteracaoStatus(row, event.target.value as StatusLocacao)} className="h-9 rounded-lg border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-primary">
                       <option value="ativo">Ativo</option><option value="encerrado">Encerrado</option><option value="devolvido">Devolvido</option><option value="alterado">Alterado / Troca</option>
                     </select>
                   </td>
