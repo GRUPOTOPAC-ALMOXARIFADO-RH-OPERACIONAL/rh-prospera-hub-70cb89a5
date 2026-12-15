@@ -163,8 +163,7 @@ const findYearFields = (all: string) => {
     all.match(/\b(?:ANO\s*(?:DE\s*)?FABRICACAO|ANO\s*FAB|FABRICACAO)\b[^0-9]{0,24}((?:19|20)\d{2})/i)?.[1] ||
     pair?.[1] || '';
   const model =
-    all.match(/\b(?:ANO\s*(?:DO\s*)?MODELO|ANO\s*MOD)\b[^0-9]{0,24}((?:19|20)\d{2})/i)?.[1] ||
-    pair?.[2] || '';
+    pair?.[2] || all.match(/\b(?:ANO\s*(?:DO\s*)?MODELO|ANO\s*MOD)\b[^0-9]{0,24}((?:19|20)\d{2})/i)?.[1] || '';
   const single = all.match(/\bANO\b[^0-9]{0,24}((?:19|20)\d{2})\b/i)?.[1] || '';
   return {
     ano_fabricacao: normalizeYear(fabrication || single),
