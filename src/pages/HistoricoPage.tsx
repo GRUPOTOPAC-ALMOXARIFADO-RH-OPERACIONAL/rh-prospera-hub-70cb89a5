@@ -71,7 +71,7 @@ const HistoricoPage: React.FC = () => {
   const records = useMemo(() => {
     const items: Array<{
       id: string;
-      type: 'epi' | 'uniforme' | 'vr' | 'vt' | 'bancario';
+      type: 'epi' | 'uniforme' | 'vr' | 'vt' | 'bancario' | 'protocolo';
       date: string;
       companyId: string;
       employeeId?: string;
