@@ -143,7 +143,7 @@ const ApontamentoInteligente: React.FC<Props> = (props) => {
         const depois = Math.round((modoAplicacao === 'adicionar' ? antes + delta : delta) * 1000000) / 1000000;
         if (Math.abs(antes - depois) < 0.0000001) continue;
         const { data: saved, error: writeError } = await supabase.from('lancamentos_mensais')
-          .update({ [field]: depois, user_id: props.userId })
+          .update({ user_id: props.userId, ...(field === 'he50' ? { he50: depois } : field === 'he60' ? { he60: depois } : field === 'he100' ? { he100: depois } : { comissao_base: depois }) })
           .eq('id', current.id).eq('company_id', props.companyId).eq('competencia', props.competencia)
           .eq(field, antes).eq('bloqueado', false).select('id').maybeSingle();
         if (writeError || !saved?.id) throw writeError || new Error('Registro alterado por outra sessão; recarregue antes de tentar novamente.');
@@ -158,7 +158,7 @@ const ApontamentoInteligente: React.FC<Props> = (props) => {
             aplicacao: modoAplicacao }, observacao: fingerprint,
         });
         if (auditError) {
-          const rollback = await supabase.from('lancamentos_mensais').update({ [field]: antes })
+          const rollback = await supabase.from('lancamentos_mensais').update(field === 'he50' ? { he50: antes } : field === 'he60' ? { he60: antes } : field === 'he100' ? { he100: antes } : { comissao_base: antes })
             .eq('id', current.id).eq(field, depois);
           throw new Error('Falha na auditoria; ' + (rollback.error ? 'correção automática também falhou: confira o lançamento!' : 'lançamento revertido.') + ' ' + auditError.message);
         }
