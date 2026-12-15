@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import {
   SYSTEM_ACCESS_MODULES,
@@ -17,23 +17,35 @@ const emptyState = (): Record<SystemAccessKey, SystemAccessControl> => {
 export const useSystemAccessControl = () => {
   const [controls, setControls] = useState<Record<SystemAccessKey, SystemAccessControl>>(emptyState);
   const [loading, setLoading] = useState(true);
-  const table = () => (supabase.from as any)('system_access_controls');
+  const table = () => supabase.from('system_access_controls');
+  const readColumns = 'module_key,label,restricted,updated_at';
+  const retryAfter = useRef(0);
+  const inFlight = useRef(false);
 
   const load = useCallback(async () => {
-    const { data, error } = await table()
-      .select('module_key,label,restricted,updated_at,updated_by')
-      .order('module_key');
-
-    if (!error && Array.isArray(data)) {
+    if (inFlight.current || Date.now() < retryAfter.current) return;
+    inFlight.current = true;
+    try {
+      const { data, error } = await table().select(readColumns).order('module_key');
+      if (error) throw error;
+      retryAfter.current = 0;
       setControls(prev => {
         const next = { ...prev };
-        for (const row of data as SystemAccessControl[]) next[row.module_key] = row;
+        for (const row of data || []) {
+          if (Object.prototype.hasOwnProperty.call(next, row.module_key)) {
+            const key = row.module_key as SystemAccessKey;
+            next[key] = { ...row, module_key: key };
+          }
+        }
         return next;
       });
-    } else if (error) {
+    } catch (error) {
+      retryAfter.current = Date.now() + 30000;
       console.error('Falha ao consultar controle de acesso:', error);
+    } finally {
+      inFlight.current = false;
+      setLoading(false);
     }
-    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -43,7 +55,7 @@ export const useSystemAccessControl = () => {
     // o gate global e a tela de controle ficam montados ao mesmo tempo.
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') void load();
-    }, 2000);
+    }, 5000);
 
     const onFocus = () => void load();
     const onVisibility = () => {
@@ -79,7 +91,7 @@ export const useSystemAccessControl = () => {
         updated_by: userId || null,
       })
       .eq('module_key', key)
-      .select('module_key,label,restricted,updated_at,updated_by')
+      .select(readColumns)
       .maybeSingle();
 
     if (error || !data) {
@@ -104,7 +116,7 @@ export const useSystemAccessControl = () => {
         updated_by: userId || null,
       })
       .in('module_key', expectedKeys)
-      .select('module_key,label,restricted,updated_at,updated_by');
+      .select(readColumns);
 
     if (error || !Array.isArray(data) || data.length !== expectedKeys.length) {
       setControls(previous);
