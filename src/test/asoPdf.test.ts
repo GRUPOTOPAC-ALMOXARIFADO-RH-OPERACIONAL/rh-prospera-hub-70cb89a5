@@ -11,7 +11,7 @@ const blobToUint8Array = (blob: Blob) => new Promise<Uint8Array>((resolve, rejec
 });
 
 const extractPdfText = async (blob: Blob) => {
-  const pdf = await getDocument({ data: await blobToUint8Array(blob), disableWorker: true }).promise;
+  const pdf = await getDocument({ data: await blobToUint8Array(blob) }).promise;
   const pages: string[] = [];
   for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
     const page = await pdf.getPage(pageNumber);
