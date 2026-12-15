@@ -69,7 +69,6 @@ const extractNativePdfText = async (bytes: Uint8Array) => {
       if (text) parts.push(text);
     }
   } finally {
-    try { await pdf.destroy(); } catch { /* noop */ }
     try { await loading.destroy?.(); } catch { /* noop */ }
   }
   return parts.join('\n');
@@ -127,7 +126,6 @@ const ocrPdfBytes = async (bytes: Uint8Array) => {
       if (text) parts.push(text);
     }
   } finally {
-    try { await pdf.destroy(); } catch { /* noop */ }
     try { await loading.destroy?.(); } catch { /* noop */ }
   }
   return parts.join('\n');
