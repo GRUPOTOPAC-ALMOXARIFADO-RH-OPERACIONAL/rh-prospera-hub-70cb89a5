@@ -140,13 +140,38 @@ function normalizeResult(parsed: Record<string, any>, isPanel: boolean) {
   };
 }
 
+const authorized = async (req: Request) => {
+  const url = Deno.env.get("SUPABASE_URL");
+  const key = Deno.env.get("SUPABASE_ANON_KEY");
+  const token = req.headers.get("Authorization") || "";
+  if (!url || !key || !/^Bearer\s+\S+$/i.test(token)) return false;
+  // A publishable / anon key is not an authenticated user.
+  if (token === "Bearer " + key) return false;
+  try {
+    const response = await fetch(url + "/auth/v1/user", { headers: { Authorization: token, apikey: key } });
+    if (!response.ok) return false;
+    const user = await response.json();
+    return typeof user?.id === "string" && user.role === "authenticated";
+  } catch { return false; }
+};
+const allowedImage = (source: string) => {
+  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(source)) return source.length <= 14 * 1024 * 1024;
+  try {
+    const url = new URL(source);
+    const project = new URL(Deno.env.get("SUPABASE_URL") || "");
+    return url.protocol === "https:" && url.origin === project.origin &&
+      !url.username && !url.password &&
+      /^\/storage\/v1\/object\/public\/(abastecimento-fotos|ponto-veiculo)\//.test(url.pathname);
+  } catch { return false; }
+};
 async function imageToDataUrl(source: string): Promise<string> {
   if (source.startsWith("data:image/")) return source;
-  const response = await fetch(source, { headers: { "User-Agent": "TOPAC-RH-PRO/1.0" } });
+  const response = await fetch(source, { redirect: "error", headers: { "User-Agent": "TOPAC-RH-PRO/1.0" } });
   if (!response.ok) throw new Error(`imagem_http_${response.status}`);
   const contentType = response.headers.get("content-type") || "image/jpeg";
   if (!contentType.startsWith("image/")) throw new Error("arquivo_nao_e_imagem");
   const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!/^image\/(jpeg|png|webp)(;|$)/i.test(contentType) || bytes.length > 10 * 1024 * 1024) throw new Error("IMAGEM_INVALIDA");
   if (!bytes.length) throw new Error("imagem_vazia");
   if (bytes.length > 12_000_000) throw new Error("imagem_muito_grande");
   let binary = "";
@@ -203,10 +228,12 @@ async function callLovable(apiKey: string, image: string, prompt: string, isPane
 
 async function callVercelFallback(source: string, tipo: string) {
   if (!source.startsWith("https://djfjnxmbvjgweqzjvqtr.supabase.co/storage/v1/object/public/")) return null;
+  const token = Deno.env.get("TOPAC_OCR_INTERNAL_TOKEN");
+  if (!token || token.length < 32) return null;
   try {
     const response = await fetch(VERCEL_OCR_FALLBACK, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
       body: JSON.stringify({ fileUrl: source, tipo }),
     });
     const payload = await response.json().catch(() => ({}));
@@ -268,11 +295,13 @@ async function analyzeImage(source: string, tipo: string) {
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return new Response(JSON.stringify({ ok: false, error: "method_not_allowed" }), { status: 405, headers: jsonHeaders });
+  if (!(await authorized(req))) return new Response(JSON.stringify({ ok: false, error: "nao_autorizado" }), { status: 401, headers: jsonHeaders });
   try {
     const body = await req.json().catch(() => ({}));
     const imageUrl = typeof body?.dataUrl === "string" && body.dataUrl ? body.dataUrl : String(body?.fileUrl || "");
     const tipo = String(body?.tipo || "bomba");
     if (!imageUrl) return new Response(JSON.stringify({ ok: false, error: "imagem_obrigatoria" }), { status: 400, headers: jsonHeaders });
+    if (!allowedImage(imageUrl) || !["bomba", "painel_km", "recibo_posto"].includes(tipo)) return new Response(JSON.stringify({ ok: false, error: "imagem_ou_tipo_invalido" }), { status: 400, headers: jsonHeaders });
     const result = await analyzeImage(imageUrl, tipo);
     return new Response(JSON.stringify(result), { status: 200, headers: jsonHeaders });
   } catch (error) {
