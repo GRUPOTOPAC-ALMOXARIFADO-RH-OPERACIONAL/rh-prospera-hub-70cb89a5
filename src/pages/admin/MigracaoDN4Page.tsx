@@ -603,6 +603,21 @@ const MigracaoDN4Page: React.FC = () => {
         return 'razao_social';
       };
 
+      const findMirrorByDoc = async (table: ClientTargetTable, doc: string) => {
+        const result = table === 'clientes_fat'
+          ? await supabase.from('clientes_fat').select('id').eq('cnpj_cpf', doc).limit(1)
+          : await supabase.from('clientes_faturamento').select('id').eq('cpf_cnpj', doc).limit(1);
+        if (result.error) throw result.error;
+        return result.data?.[0] ?? null;
+      };
+      const findMirrorByName = async (table: ClientTargetTable, name: string) => {
+        const result = table === 'clientes_fat'
+          ? await supabase.from('clientes_fat').select('id').ilike('razao_social', name).limit(1)
+          : await supabase.from('clientes_faturamento').select('id').ilike('nome_razao_social', name).limit(1);
+        if (result.error) throw result.error;
+        return result.data?.[0] ?? null;
+      };
+
       const getRowDoc = (table: ClientTargetTable, row: any) =>
         normalizeDoc(row?.[getDocField(table)] || row?.cnpj_cpf || row?.cpf_cnpj || '');
 
@@ -769,12 +784,11 @@ const MigracaoDN4Page: React.FC = () => {
 
         if (!existing && nameKey) {
           const nameField = getNameField(primaryTarget);
-          const { data: fallbackByName } = await supabase
-            .from(primaryTarget)
-            .select('*')
-            .ilike(nameField as any, String(payload[nameField] || basePayload.razao_social))
-            .order('created_at', { ascending: true })
-            .limit(1);
+          const exactName = String(payload[nameField] || basePayload.razao_social);
+          const { data: fallbackByName, error } = primaryTarget === 'clientes_fat'
+            ? await supabase.from('clientes_fat').select('*').ilike('razao_social', exactName).order('created_at', { ascending: true }).limit(1)
+            : await supabase.from('clientes_faturamento').select('*').ilike('nome_razao_social', exactName).order('created_at', { ascending: true }).limit(1);
+          if (error) throw error;
           existing = fallbackByName?.[0] || null;
         }
 
@@ -811,28 +825,17 @@ const MigracaoDN4Page: React.FC = () => {
               const mirrorName = cleanText(String(mirrorPayload[mirrorNameField] || '')).toLowerCase();
               let mirrorExisting: any = null;
               if (mirrorDoc) {
-                const { data } = await supabase
-                  .from(mirrorTable)
-                  .select('id')
-                  .eq(mirrorDocField as any, mirrorDoc)
-                  .limit(1);
-                mirrorExisting = data?.[0] || null;
+                mirrorExisting = await findMirrorByDoc(mirrorTable, mirrorDoc);
               }
               if (!mirrorExisting && mirrorName) {
-                const { data } = await supabase
-                  .from(mirrorTable)
-                  .select('id')
-                  .ilike(mirrorNameField as any, String(mirrorPayload[mirrorNameField]))
-                  .limit(1);
-                mirrorExisting = data?.[0] || null;
+                mirrorExisting = await findMirrorByName(mirrorTable, String(mirrorPayload[mirrorNameField]));
               }
               if (mirrorExisting?.id) {
-                await supabase
-                  .from(mirrorTable)
-                  .update(mirrorPayload as any)
-                  .eq('id', mirrorExisting.id);
+                const { error } = await supabase.from(mirrorTable).update(mirrorPayload as any).eq('id', mirrorExisting.id);
+                if (error) throw error;
               } else {
-                await supabase.from(mirrorTable).insert(mirrorPayload as any);
+                const { error } = await supabase.from(mirrorTable).insert(mirrorPayload as any);
+                if (error) throw error;
               }
             } catch (mirrorError: any) {
               if (!isMissingTableError(mirrorError)) {
@@ -901,29 +904,18 @@ const MigracaoDN4Page: React.FC = () => {
             const mirrorName = cleanText(String(mirrorPayload[mirrorNameField] || '')).toLowerCase();
             let mirrorExisting: any = null;
             if (mirrorDoc) {
-              const { data } = await supabase
-                .from(mirrorTable)
-                .select('id')
-                .eq(mirrorDocField as any, mirrorDoc)
-                .limit(1);
-              mirrorExisting = data?.[0] || null;
+              mirrorExisting = await findMirrorByDoc(mirrorTable, mirrorDoc);
             }
             if (!mirrorExisting && mirrorName) {
-              const { data } = await supabase
-                .from(mirrorTable)
-                .select('id')
-                .ilike(mirrorNameField as any, String(mirrorPayload[mirrorNameField]))
-                .limit(1);
-              mirrorExisting = data?.[0] || null;
+              mirrorExisting = await findMirrorByName(mirrorTable, String(mirrorPayload[mirrorNameField]));
             }
 
             if (mirrorExisting?.id) {
-              await supabase
-                .from(mirrorTable)
-                .update(mirrorPayload as any)
-                .eq('id', mirrorExisting.id);
+              const { error } = await supabase.from(mirrorTable).update(mirrorPayload as any).eq('id', mirrorExisting.id);
+                if (error) throw error;
             } else {
-              await supabase.from(mirrorTable).insert(mirrorPayload as any);
+              const { error } = await supabase.from(mirrorTable).insert(mirrorPayload as any);
+                if (error) throw error;
             }
           } catch (mirrorError: any) {
             if (!isMissingTableError(mirrorError)) {
