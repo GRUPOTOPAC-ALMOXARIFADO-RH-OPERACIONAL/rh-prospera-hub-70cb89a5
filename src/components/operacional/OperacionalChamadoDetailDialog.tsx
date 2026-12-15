@@ -186,7 +186,7 @@ const OperacionalChamadoDetailDialog: React.FC<Props> = ({ chamado, open, onOpen
         loading={saving}
         title="Confirmar ciência do adicional"
         description="Informe seu código de operador. A confirmação ficará registrada no histórico deste chamado."
-        onConfirm={marcarVisto}
+        onConfirm={async codigo => { await marcarVisto(codigo); }}
       />
     </>
   );
