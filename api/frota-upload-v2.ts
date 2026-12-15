@@ -75,7 +75,8 @@ export const parseMultipartBody = (body: Buffer, contentTypeHeader: string): Mul
     const filename = disposition.match(/filename="([^"]*)"/i)?.[1] || undefined;
     const contentType = headerText.match(/content-type:\s*([^\r\n]+)/i)?.[1]?.trim();
     if (name) parts.push({ name, filename, contentType, data: body.slice(headerEnd + separator.length, dataEnd) });
-    cursor = nextBoundary + marker.length;
+    // Process the delimiter as the start of the next part, not after it.
+    cursor = nextBoundary;
   }
   return parts;
 };
@@ -127,7 +128,7 @@ export const parseVehiclePdfTextV2 = (text: string, fileName = 'documento.pdf') 
     all.match(/\b(?:ANO\s*(?:DE\s*)?FABRICACAO|ANO\s*FAB|FABRICACAO)\b[^0-9]{0,20}((?:19|20)\d{2})/i)?.[1] || pair?.[1] || '',
   );
   const anoModelo = normalizeYear(
-    all.match(/\b(?:ANO\s*(?:DO\s*)?MODELO|ANO\s*MOD)\b[^0-9]{0,20}((?:19|20)\d{2})/i)?.[1] || pair?.[2] || anoFabricacao,
+    pair?.[2] || all.match(/\b(?:ANO\s*(?:DO\s*)?MODELO|ANO\s*MOD)\b[^0-9]{0,20}((?:19|20)\d{2})/i)?.[1] || anoFabricacao,
   );
   const patrimonio = normalizePatrimonio(
     first(
@@ -284,7 +285,7 @@ export default async function handler(req: any, res: any) {
     if (!result.error) existing = result.data;
   }
   if (!existing && extracted.patrimonio) {
-    const result = await supabase.from('ativos').select('id,arquivo_url,documento_url').eq('patrimonio', extracted.patrimonio).in('tipo', ['veiculo', 'equipamento']).maybeSingle();
+    const result = await supabase.from('ativos').select('id,arquivo_url,documento_url').eq('patrimonio', extracted.patrimonio).in('tipo', ['veiculo', 'compressor', 'equipamento']).maybeSingle();
     if (!result.error) existing = result.data;
   }
 
