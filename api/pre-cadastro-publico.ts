@@ -138,10 +138,11 @@ const handleDownload = async (req: any, res: any, service: any) => {
 
 export default async function handler(req: any, res?: any) {
   const method = String(req?.method || 'POST').toUpperCase();
+  const downloadRequested = method === 'GET' && Boolean(queryValue(req, 'download'));
+  if (method !== 'POST' && !downloadRequested) return sendJson(res, { ok: false, error: 'method_not_allowed' }, 405);
   try {
     const service = getServiceClient();
-    if (method === 'GET' && queryValue(req, 'download')) return await handleDownload(req, res, service);
-    if (method !== 'POST') return sendJson(res, { ok: false, error: 'method_not_allowed' }, 405);
+    if (downloadRequested) return await handleDownload(req, res, service);
 
     const body = readBody(req) || {};
     const action = clean(body.action).toLowerCase();
