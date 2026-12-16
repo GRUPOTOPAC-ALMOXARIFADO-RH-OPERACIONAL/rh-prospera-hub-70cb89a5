@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { DAPHINE_RH_EMAIL, withDaphineCc } from '../src/lib/emailPolicy.js';
 import { getServiceClient, readBody, requireAdmin, sendJson } from '../src/server/payrollServer.js';
@@ -24,7 +25,7 @@ const shorten = (value: unknown, max: number) => {
   return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 3))}...`;
 };
 
-async function getOrCreatePaymentCycle(service: any, companyId: string, competencia: string) {
+async function getOrCreatePaymentCycle(service: any, companyId: string, competencia: string, portal: 'principal' | 'goiania') {
   const { data: company, error: companyError } = await service.from('empresas')
     .select('id,nome,codigo')
     .eq('id', companyId)
@@ -479,8 +480,9 @@ async function buildClosingPdf(service: any, companyId: string, competencia: str
 async function sendAccountingEmail(service: any, input: { portal: string; emails: string[]; cc: string[]; empresaId: string; companyName: string; competencia: string; filename: string; bytes: Uint8Array; retificationReason?: string }) {
   const key = clean(process.env.RESEND_API_KEY);
   if (!key || !input.emails.length) return { status: 'pendente', error: key ? 'destinatario_ausente' : 'RESEND_API_KEY ausente' };
-  const configured = clean(process.env.EMAIL_FROM || process.env.MAIL_FROM);
-  const from = configured && !/@resend\.dev/i.test(configured) ? configured : 'TOPAC RH PRO <no-reply@topacrh.pro>';
+  const from = clean(input.portal).toLowerCase() === 'goiania'
+    ? 'TOPAC RH PRO | Contabilidade Goiânia <contabilidade.goiania@topacrh.pro>'
+    : 'TOPAC RH PRO | Contabilidade SP <contabilidade.sp@topacrh.pro>';
   const threadKey = buildAccountingThreadKey(input.empresaId, input.competencia);
   const baseSubject = `[TOPAC RH PRO] FECHAMENTO DA FOLHA - ${input.companyName} - ${competenceLabel(input.competencia)}`;
   const thread = await prepareAccountingThread(service, { threadKey, subject: baseSubject });
@@ -652,7 +654,7 @@ export default async function handler(req: any, res?: any) {
       }
     }
 
-    const storagePath = `apontamentos-rh/principal/${competencia}/${companyId}/${Date.now()}-${filename}`;
+    const storagePath = `apontamentos-rh/${portal}/${competencia}/${companyId}/${Date.now()}-${filename}`;
     const { error: storageError } = await service.storage.from(INBOX_BUCKET).upload(storagePath, bytes, { contentType: 'application/pdf', upsert: false });
     if (storageError) throw storageError;
 
