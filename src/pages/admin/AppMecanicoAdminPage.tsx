@@ -159,12 +159,12 @@ function MechanicCard({ row, tab, onOpen }: { row: MecanicoRow; tab: Tab; onOpen
 }
 
 function PendingFuelAuthorizations({ rows, acting, decide }: { rows: FuelAuthorization[]; acting: string; decide: (row: FuelAuthorization, decision: 'autorizar' | 'negar') => Promise<void> }) {
-  if (!rows.length) return <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3 text-sm text-emerald-400"><CheckCircle2 className="mr-2 inline h-4 w-4" />Nenhuma autorização de abastecimento pendente.</div>;
+  if (!rows.length) return <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3 text-sm text-emerald-400"><CheckCircle2 className="mr-2 inline h-4 w-4" />Nenhuma solicitação de abastecimento recente.</div>;
   return (
     <section className="space-y-2">
-      <div className="flex items-center gap-2"><AlertTriangle className="h-4 w-4 text-amber-400" /><h2 className="text-sm font-black text-white">Autorizações pendentes</h2><Badge variant="destructive">{rows.length}</Badge></div>
+      <div className="flex items-center gap-2"><AlertTriangle className="h-4 w-4 text-amber-400" /><h2 className="text-sm font-black text-white">Solicitações de abastecimento</h2><Badge variant="outline">{rows.length}</Badge></div>
       <div className="grid gap-2 xl:grid-cols-2">
-        {rows.map((row) => <div key={row.id} className="rounded-xl border border-amber-500/20 bg-[#08080e] p-3"><div className="flex items-start justify-between gap-2"><div><strong className="text-sm text-white">{row.funcionario_nome}</strong><p className="text-[10px] text-zinc-500">{row.empresa_nome} · {row.filial}</p></div><span className="text-[10px] text-zinc-500">{dateTime(row.solicitado_em)}</span></div><div className="mt-2 text-xs text-zinc-400">{row.placa || 'Sem placa'} · {row.combustivel || 'Combustível'} · {row.posto_nome || 'Posto'}</div><div className="mt-3 flex gap-2"><Button size="sm" variant="destructive" disabled={acting === row.id} onClick={() => void decide(row, 'negar')}>Negar</Button><Button size="sm" disabled={acting === row.id} onClick={() => void decide(row, 'autorizar')}>Autorizar</Button></div></div>)}
+        {rows.map((row) => <div key={row.id} className="rounded-xl border border-amber-500/20 bg-[#08080e] p-3"><div className="flex items-start justify-between gap-2"><div><strong className="text-sm text-white">{row.funcionario_nome}</strong><p className="text-[10px] text-zinc-500">{row.empresa_nome} · {row.filial}</p></div><span className="text-[10px] text-zinc-500">{dateTime(row.solicitado_em)}</span></div><div className="mt-2 text-xs text-zinc-400">{row.placa || 'Sem placa'} · {row.combustivel || 'Combustível'} · {row.posto_nome || 'Posto'}</div><div className="mt-3 flex gap-2">{row.status === 'autorizado' ? <Badge className="border-emerald-500/30 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/10">Liberado</Badge> : <><Button size="sm" variant="destructive" disabled={acting === row.id} onClick={() => void decide(row, 'negar')}>Negar</Button><Button size="sm" disabled={acting === row.id} onClick={() => void decide(row, 'autorizar')}>Autorizar</Button></>}</div></div>)}
       </div>
     </section>
   );
@@ -215,7 +215,7 @@ export default function AppMecanicoAdminPage() {
     setLoading(true);
     const [dashboardResult, fuelResult] = await Promise.all([
       (supabase as any).rpc('admin_app_mecanicos_dashboard'),
-      (supabase as any).from('abastecimento_autorizacoes').select('id,funcionario_nome,empresa_nome,filial,placa,combustivel,posto_nome,solicitado_em,status').eq('status', 'pendente').order('solicitado_em', { ascending: false }),
+      (supabase as any).from('abastecimento_autorizacoes').select('id,funcionario_nome,empresa_nome,filial,placa,combustivel,posto_nome,solicitado_em,status').in('status', ['pendente', 'autorizado']).gte('solicitado_em', new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString()).order('solicitado_em', { ascending: false }),
     ]);
     const dashboard = dashboardResult.data as DashboardResponse | null;
     if (dashboardResult.error || !dashboard?.ok) toast.error(dashboard?.error || dashboardResult.error?.message || 'Falha ao carregar dashboard dos mecânicos.');
