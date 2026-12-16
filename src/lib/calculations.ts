@@ -1,5 +1,6 @@
 import type { Employee, MonthlyEntry } from '@/types/database';
 import { getInsalubridadeAplicavel, getPericulosidadeAplicavel } from '@/lib/employeeRoleRules';
+import { formatTopacDate } from '@/lib/dateFormat';
 
 const round2 = (value: number) => Math.round((Number(value) || 0) * 100) / 100;
 
@@ -409,7 +410,4 @@ export const asoStatus = (dataExame: string) => {
 export const formatCurrency = (v: number) =>
   v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
-export const formatDate = (d: string) => {
-  if (!d) return '—';
-  return new Date(d).toLocaleDateString('pt-BR');
-};
+export const formatDate = (d: string) => formatTopacDate(d);
