@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Check, CheckCircle2, ChevronRight, CircleAlert, FileCheck2, FileUp, Loader2, Save, ShieldCheck } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
-import { gerarAutorizacaoExameAdmissionalPdf } from '@/lib/pdfGenerator';
+import { gerarAutorizacaoExameAdmissionalPdf, gerarFichaSolicitacaoEmpregoPdf } from '@/lib/pdfGenerator';
 
 type Requisito = { tipo: string; label: string; obrigatorio: boolean };
 type Documento = { tipo: string; nome: string; url?: string; status?: string; created_at?: string };
@@ -151,7 +151,21 @@ export default function CandidatoDocumentosPage() {
     setSaving(true); setError('');
     try {
       const data = await api({ action:complete?'complete_fse':'save_fse', token, fse:{...fse, cpf:onlyDigits(fse.cpf), celular:onlyDigits(fse.celular)} });
-      if (complete) { await load(); navigate(`/pre-cadastro/documentos/${token}`); }
+      if (complete) {
+        try {
+          const alreadyArchived = (state?.documentos || []).some(doc => doc.tipo === 'ficha_fse_preenchida');
+          if (!alreadyArchived) {
+            const pdf = gerarFichaSolicitacaoEmpregoPdf({ empresa: state?.candidato?.empresa_nome || 'TOPAC', funcao: state?.candidato?.funcao || fse.cargo_pretendido || '', fse: { ...fse, cpf: onlyDigits(fse.cpf), celular: onlyDigits(fse.celular) } });
+            const file = new File([pdf.blob], pdf.fileName, { type: 'application/pdf' });
+            const signed = await requestUpload('ficha_fse_preenchida', file);
+            await api({ action:'register_upload', token, tipo:'ficha_fse_preenchida', path:signed.path, fileName:file.name });
+          }
+        } catch (pdfError) {
+          console.error('Falha ao arquivar PDF da FSE:', pdfError);
+        }
+        await load();
+        navigate(`/pre-cadastro/documentos/${token}`);
+      }
       return data;
     } catch(e:any) {
       const fields=e?.data?.campos||[];
