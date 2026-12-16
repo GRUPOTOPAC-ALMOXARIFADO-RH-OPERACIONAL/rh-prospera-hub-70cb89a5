@@ -181,7 +181,7 @@ const EntregaImpressaoPage: React.FC = () => {
             </div>
             <div className="text-right">
               <p className="text-sm font-bold">{title}</p>
-              <p className="text-xs">Data: {formatDate(delivery.date)}</p>
+              <p className="text-xs">{delivery.type === 'uniforme' ? 'Data da Entrega:' : 'Data:'} {formatDate(delivery.date)}</p>
               <p className="text-xs">Emissão: {formatDate(new Date().toISOString())}</p>
               {delivery.type==='uniforme'&&delivery.id&&<p className="text-[9px] text-gray-600">Ficha: {delivery.id.slice(0,8).toUpperCase()}</p>}
             </div>
