@@ -516,7 +516,7 @@ const PreCadastroAdmissionalOcrPage: React.FC = () => {
     });
 
     setWelcomeOpen(true);
-    if (!result.ok) {
+    if (result.ok === false) {
       setWelcomeSummary(null);
       setWelcomePhone('');
       setWelcomeError(result.error);

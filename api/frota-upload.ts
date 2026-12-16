@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 
-const FALLBACK_SUPABASE_URL = 'https://djfjnxmbvjgweqzjvqtr.supabase.co';
-const FALLBACK_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_DHu9U7RSOV8uPwW2XXtH8A_ek7QfU_Z';
+const FALLBACK_SUPABASE_URL = 'https://zlzydfdcirdbfbyaiyzk.supabase.co';
+const FALLBACK_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_0YSt4eG2GhBcehLoDIsPaQ_Xv-dWYWU';
 const MAX_VERCEL_MULTIPART_FILE_BYTES = 4_000_000;
 const MAX_RAW_BODY_BYTES = 4_350_000;
 const BUCKET = 'documentos-ativos';
@@ -163,8 +163,7 @@ const findYearFields = (all: string) => {
     all.match(/\b(?:ANO\s*(?:DE\s*)?FABRICACAO|ANO\s*FAB|FABRICACAO)\b[^0-9]{0,24}((?:19|20)\d{2})/i)?.[1] ||
     pair?.[1] || '';
   const model =
-    all.match(/\b(?:ANO\s*(?:DO\s*)?MODELO|ANO\s*MOD)\b[^0-9]{0,24}((?:19|20)\d{2})/i)?.[1] ||
-    pair?.[2] || '';
+    pair?.[2] || all.match(/\b(?:ANO\s*(?:DO\s*)?MODELO|ANO\s*MOD)\b[^0-9]{0,24}((?:19|20)\d{2})/i)?.[1] || '';
   const single = all.match(/\bANO\b[^0-9]{0,24}((?:19|20)\d{2})\b/i)?.[1] || '';
   return {
     ano_fabricacao: normalizeYear(fabrication || single),

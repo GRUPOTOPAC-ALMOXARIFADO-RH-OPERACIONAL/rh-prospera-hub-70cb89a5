@@ -74,5 +74,6 @@ export const ADMIN_MODULE_GROUPS = [
     ],
   },
 ] as const;
-export const ADMIN_MODULES = ADMIN_MODULE_GROUPS.flatMap(group=>group.items);
+type AdminModule = (typeof ADMIN_MODULE_GROUPS)[number]['items'][number];
+export const ADMIN_MODULES = ADMIN_MODULE_GROUPS.flatMap<AdminModule>(group => group.items);
 export const findAdminModule=(path:string)=>ADMIN_MODULES.find(m=>m.path===path);

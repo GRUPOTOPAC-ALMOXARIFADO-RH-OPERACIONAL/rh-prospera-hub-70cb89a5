@@ -160,7 +160,7 @@ const OperacionalMovimentacoesPanel: React.FC<Props> = ({ equipamentos, clientes
         loading={saving}
         title="Confirmar movimentação"
         description="Informe seu código individual para registrar a saída, transferência ou retirada."
-        onConfirm={confirmar}
+        onConfirm={async codigo => { await confirmar(codigo); }}
       />
     </div>
   );

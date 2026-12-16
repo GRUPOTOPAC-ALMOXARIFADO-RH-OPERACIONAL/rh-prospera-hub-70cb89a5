@@ -39,7 +39,7 @@ const MANDATORY_EMAIL_CC = ['adm.matriz@topac.com.br', 'robson@topac.com.br', DA
 const TOPAC_DOMAIN_FALLBACK = 'topacrh.pro';
 const PDF_CONTENT_TYPE = 'application/pdf';
 
-type SupabaseServer = ReturnType<typeof createClient>;
+type SupabaseServer = NonNullable<ReturnType<typeof getSupabaseServer>>;
 type AttachmentReference = {
   storageBucket: string;
   storagePath: string;
@@ -398,7 +398,7 @@ const sendWithSmtp = async (payload: any, supabase: SupabaseServer) => {
     if (dataResult.code !== 250) throw new Error(`smtp_failed_${dataResult.code}: ${dataResult.response}`);
     await expectSmtp(socket, 'QUIT', [221]);
   } finally { socket.destroy(); }
-  return { provider: 'smtp' };
+  return { provider: 'smtp' as const };
 };
 const sendWithResend = async (payload: any, supabase: SupabaseServer) => {
   const apiKey = env('RESEND_API_KEY');
@@ -423,7 +423,7 @@ const sendWithResend = async (payload: any, supabase: SupabaseServer) => {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error((data as any)?.message || (data as any)?.error || 'resend_failed');
-  return { provider: 'resend', data };
+  return { provider: 'resend' as const, data };
 };
 const sendWithSendGrid = async (payload: any, supabase: SupabaseServer) => {
   const apiKey = env('SENDGRID_API_KEY');
@@ -442,7 +442,7 @@ const sendWithSendGrid = async (payload: any, supabase: SupabaseServer) => {
     }),
   });
   if (!response.ok) throw new Error(await response.text().catch(() => '') || 'sendgrid_failed');
-  return { provider: 'sendgrid' };
+  return { provider: 'sendgrid' as const };
 };
 
 const recordEmailLog = async (supabase: SupabaseServer | null, payload: any, status: 'enviado' | 'erro', provider: string, error?: string) => {
@@ -536,7 +536,7 @@ export default async function handler(req: any, res?: any) {
     if (!result) throw new EmailConfigError('Envio de e-mail não configurado no servidor. Configure Resend, SMTP ou SendGrid nas variáveis de ambiente da Vercel.', ['RESEND_API_KEY', 'EMAIL_FROM'], [['RESEND_API_KEY', 'EMAIL_FROM'], ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'EMAIL_FROM'], ['SENDGRID_API_KEY', 'EMAIL_FROM']], provider);
 
     if (payload.threadKey) {
-      const providerEmailId = result?.data?.id || result?.provider_id || null;
+      const providerEmailId = result.provider === 'resend' && typeof result.data?.id === 'string' ? result.data.id : null;
       const messageId = result.provider === 'resend'
         ? await fetchResendMessageId(env('RESEND_API_KEY'), providerEmailId)
         : '';

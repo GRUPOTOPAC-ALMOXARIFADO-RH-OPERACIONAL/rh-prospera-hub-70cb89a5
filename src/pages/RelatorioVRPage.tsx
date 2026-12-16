@@ -461,7 +461,7 @@ const RelatorioVRPage: React.FC = () => {
     const row = buildVRReportRows([individualEmployee], pool, individualDaysInMonth, individualCompetencia, [], individualMedical.atestados)[0];
     return row ? applyCorrection(row, individualEmployee.companyId, individualCompetencia) : null;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [individualEmployee, individualAdmission?.eligible, individualCompetencia, individualDaysInMonth, entries, correcoes.data, individualMedical.atestados]);
+  }, [individualEmployee, individualAdmission?.eligible, individualCompetencia, individualDaysInMonth, entries, correcoes.items, individualMedical.atestados]);
 
   const handleIndividualCompanyChange = (companyId: string) => {
     setIndividualCompanyId(companyId);

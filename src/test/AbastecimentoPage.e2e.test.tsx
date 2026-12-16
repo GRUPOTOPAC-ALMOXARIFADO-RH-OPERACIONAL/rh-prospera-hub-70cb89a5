@@ -1,217 +1,133 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AbastecimentoPage from '@/app-mecanico/pages/AbastecimentoPage';
-import { uploadFoto } from '@/app-mecanico/lib/upload';
-import { gerarCupomAbastecimentoPdf } from '@/app-mecanico/lib/abastecimentoPdf';
 
-const testState = vi.hoisted(() => ({ search: 'qr=POSTO-001', scanImage: vi.fn(), registroTeste: true }));
-
-vi.mock('react-router-dom', () => ({
-  useSearchParams: () => [new URLSearchParams(testState.search)],
+const mocks = vi.hoisted(() => ({
+  rpc: vi.fn(), invoke: vi.fn(), upload: vi.fn(), pdf: vi.fn(), geo: vi.fn(), share: vi.fn(),
+  error: vi.fn(), success: vi.fn(), warning: vi.fn(),
 }));
-
-vi.mock('qr-scanner', () => ({
-  default: class QrScannerMock {
-    static scanImage = testState.scanImage;
-    start = vi.fn();
-    stop = vi.fn();
-    destroy = vi.fn();
-  },
-}));
-
 vi.mock('@/app-mecanico/MecanicoAppContext', () => ({
-  useMecanicoApp: () => ({
-    mecanico: {
-      acesso_id: 'acesso-1',
-      nome: 'Mecânico Teste',
-      empresa: 'TOPAC',
-      filial: 'Praia Grande',
-      registro_teste: testState.registroTeste,
-    },
-  }),
+  useMecanicoApp: () => ({ mecanico: { acesso_id: 'acesso-teste', nome: 'Mecânico Teste', empresa: 'TOPAC', filial: 'Praia Grande' } }),
 }));
-
-vi.mock('@/lib/browserGeo', () => ({
-  getBrowserLocation: vi.fn().mockResolvedValue({ latitude: -23.9, longitude: -46.4 }),
-}));
-
-vi.mock('@/app-mecanico/lib/upload', () => ({ uploadFoto: vi.fn() }));
-vi.mock('@/app-mecanico/lib/abastecimentoPdf', () => ({ gerarCupomAbastecimentoPdf: vi.fn() }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
-
+vi.mock('@/lib/browserGeo', () => ({ getBrowserLocation: mocks.geo }));
+vi.mock('@/app-mecanico/lib/upload', () => ({ uploadFoto: mocks.upload }));
+vi.mock('@/app-mecanico/lib/abastecimentoPdf', () => ({ gerarCupomAbastecimentoPdf: mocks.pdf }));
+vi.mock('sonner', () => ({ toast: { success: mocks.success, error: mocks.error, warning: mocks.warning, info: vi.fn() } }));
 vi.mock('@/app-mecanico/components/CameraCapture', () => ({
-  default: ({ open, title, onCapture }: { open: boolean; title: string; onCapture: (blob: Blob) => void | Promise<void> }) => open ? (
-    <button type="button" onClick={async () => { await onCapture(new Blob([title], { type: 'image/jpeg' })); }}>
-      Capturar {title}
-    </button>
-  ) : null,
+  default: ({ open, title, onCapture, onClose }: { open: boolean; title: string; onCapture: (blob: Blob) => Promise<void>; onClose: () => void }) =>
+    open ? <button onClick={async () => { await onCapture(new Blob([title], { type: 'image/jpeg' })); onClose(); }}>Capturar {title}</button> : null,
 }));
-
-const rpc = vi.fn();
-const invoke = vi.fn();
-
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
-    rpc: (...args: unknown[]) => rpc(...args),
-    functions: { invoke: (...args: unknown[]) => invoke(...args) },
+    rpc: mocks.rpc,
+    functions: { invoke: mocks.invoke },
+    storage: { from: () => ({ getPublicUrl: (path: string) => ({ data: { publicUrl: 'https://qa.example.test/' + path } }) }) },
   },
 }));
 
-describe('AbastecimentoPage — fluxo completo', () => {
+const auth = { id: 'autorizacao-teste', app_request_id: 'AB-TESTE', placa: 'ABC1D23', combustivel: 'Diesel S10',
+  posto_nome: 'Posto Teste', posto_codigo: 'P-1', status: 'autorizado' };
+const posto = { codigo: 'P-1', nome: 'Posto Teste' };
+let status: string;
+let savedPhotos: Record<string, string>;
+
+const ok = (data: Record<string, unknown>) => ({ data: { ok: true, ...data }, error: null });
+const isFinalization = (name: string) => name === 'app_mecanico_finalizar_abastecimento_fotografico_v2';
+async function click(name: string | RegExp) {
+  fireEvent.click(await screen.findByRole('button', { name }));
+}
+async function captureAll() {
+  await click('Iniciar abastecimento');
+  await click('Tirar foto da bomba');
+  await click('Capturar Foto da Bomba');
+  await click('Tirar foto do painel/KM');
+  await click('Capturar Painel do Carro / KM');
+  await click('Tirar foto do recibo');
+  await click('Capturar Recibo do Posto');
+  await screen.findByText('3 fotos prontas');
+}
+
+describe('AbastecimentoPage V4 — autorização, fotografias, GPS e recibo', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    testState.search = 'qr=POSTO-001';
-    testState.registroTeste = true;
-    testState.scanImage.mockResolvedValue({ data: 'POSTO-001' });
-    vi.stubGlobal('open', vi.fn());
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
-    vi.stubGlobal('Image', class ImageMock {
-      onload: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-
-      set src(_value: string) {
-        queueMicrotask(() => this.onerror?.());
-      }
-    });
-    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:recibo') });
-    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
-    Object.defineProperty(navigator, 'share', { configurable: true, value: vi.fn().mockResolvedValue(undefined) });
-    Object.defineProperty(navigator, 'canShare', { configurable: true, value: vi.fn(() => true) });
-
-    rpc.mockImplementation(async (name: string) => {
-      if (name === 'app_mecanico_validar_qr_posto') {
-        return {
-          data: {
-            ok: true,
-            posto: { id: 'posto-1', codigo: 'POSTO-001', nome: 'Posto Teste', cnpj: '12.345.678/0001-90' },
-            postos: [{ id: 'posto-1', codigo: 'POSTO-001', nome: 'Posto Teste', cnpj: '12.345.678/0001-90' }],
-            mecanico: { nome: 'Mecânico Teste', empresa: 'TOPAC', filial: 'Praia Grande', placa: 'ABC1D23', veiculos: [], registro_teste: testState.registroTeste },
-          },
-          error: null,
-        };
-      }
-      if (name === 'app_mecanico_registrar_abastecimento_posto') {
-        return { data: { ok: true, id: 'abastecimento-1', preco_litro: 6.99 }, error: null };
-      }
-      if (name === 'app_mecanico_vincular_recibo_pdf') {
-        return { data: { ok: true, recibo_pdf_url: 'https://storage.test/recibo.pdf' }, error: null };
-      }
-      throw new Error(`RPC inesperada: ${name}`);
-    });
-
-    vi.mocked(uploadFoto)
-      .mockResolvedValueOnce('https://storage.test/painel.jpg')
-      .mockResolvedValueOnce('https://storage.test/bomba.jpg')
-      .mockResolvedValueOnce('https://storage.test/recibo.pdf');
-
-    vi.mocked(gerarCupomAbastecimentoPdf).mockResolvedValue({
-      blob: new Blob(['pdf'], { type: 'application/pdf' }),
-      fileName: 'recibo.pdf',
+    status = 'autorizado';
+    savedPhotos = {};
+    mocks.geo.mockResolvedValue({ latitude: -23.9, longitude: -46.4 });
+    mocks.upload.mockImplementation(async (_bucket, _access, prefix) => 'https://qa.example.test/' + prefix);
+    mocks.pdf.mockResolvedValue({ blob: new Blob(['PDF'], { type: 'application/pdf' }), fileName: 'recibo-teste.pdf' });
+    mocks.invoke.mockResolvedValue({ data: { ok: true }, error: null });
+    mocks.share.mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'share', { configurable: true, value: mocks.share });
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
+    mocks.rpc.mockImplementation(async (name: string) => {
+      if (name === 'app_mecanico_abastecimento_contexto') return ok({
+        mecanico: { nome: 'Mecânico Teste', empresa: 'TOPAC', filial: 'Praia Grande' },
+        veiculos: [{ placa: 'ABC1D23', descricao: 'Veículo teste' }], veiculo_fixo: 'ABC1D23',
+        postos: [posto], solicitacao_ativa: { ...auth, status },
+      });
+      if (name === 'app_mecanico_abastecimento_fotos_salvas') return ok(savedPhotos);
+      if (name === 'app_mecanico_status_abastecimento') return ok({ authorization: { ...auth, status }, posto });
+      if (isFinalization(name)) return ok({ id: 'abastecimento-teste' });
+      if (name === 'app_mecanico_vincular_recibo_pdf') return ok({});
+      throw new Error('RPC inesperada: ' + name);
     });
   });
+  afterEach(cleanup);
 
-  afterEach(() => {
-    cleanup();
-    vi.unstubAllGlobals();
-  });
-
-  it('executa QR → painel → bomba → banco → PDF → vínculo → compartilhamento', async () => {
+  it('salva as três fotos, GPS, gera PDF, vincula e compartilha sem duplicar a finalização', async () => {
     render(<AbastecimentoPage />);
-
-    await screen.findByText('QR validado');
-    fireEvent.click(screen.getByRole('button', { name: 'Tirar foto do painel/KM' }));
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Capturar Foto do painel/KM' }));
-    });
-
-    await screen.findByText(/Foto do painel salva/);
-    fireEvent.click(screen.getByRole('button', { name: 'Tirar foto da bomba' }));
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Capturar Foto da bomba' }));
-    });
-
-    await screen.findByText('Digite os dados do abastecimento');
-    fireEvent.change(screen.getByLabelText('Valor (R$)'), { target: { value: '205,30' } });
-    fireEvent.change(screen.getByLabelText('Litros'), { target: { value: '29,37' } });
-    fireEvent.change(screen.getByLabelText('Preço/L'), { target: { value: '6,99' } });
-    fireEvent.change(screen.getByLabelText('KM manual'), { target: { value: '123456' } });
-    expect(invoke).not.toHaveBeenCalled();
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Confirmar e gerar recibo' }));
-    });
-    await screen.findByText('Abastecimento registrado');
-
-    expect(rpc).toHaveBeenCalledWith('app_mecanico_registrar_abastecimento_posto', expect.objectContaining({
-      p_posto_codigo: 'POSTO-001',
-      p_valor: 205.3,
-      p_litros: 29.37,
-      p_km: 123456,
-      p_placa: 'ABC1D23',
-      p_foto_bomba_url: 'https://storage.test/bomba.jpg',
-      p_foto_painel_url: 'https://storage.test/painel.jpg',
-      p_latitude: -23.9,
-      p_longitude: -46.4,
+    await captureAll();
+    expect(mocks.upload.mock.calls.map(c => c[2])).toEqual(['bomba-autorizacao-teste', 'painel-autorizacao-teste', 'recibo-posto-autorizacao-teste']);
+    await click('Finalizar e gerar recibo');
+    await screen.findByText('Abastecimento concluído');
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('app_mecanico_vincular_recibo_pdf', {
+      p_acesso_id: 'acesso-teste', p_abastecimento_id: 'abastecimento-teste', p_recibo_pdf_url: 'https://qa.example.test/recibo-abastecimento-teste',
     }));
-    expect(rpc).toHaveBeenCalledWith('app_mecanico_vincular_recibo_pdf', expect.objectContaining({
-      p_abastecimento_id: 'abastecimento-1',
-      p_recibo_pdf_url: 'https://storage.test/recibo.pdf',
-    }));
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Compartilhar PDF' }));
+    expect(mocks.rpc).toHaveBeenCalledWith('app_mecanico_finalizar_abastecimento_fotografico_v2', {
+      p_acesso_id: 'acesso-teste', p_autorizacao_id: 'autorizacao-teste',
+      p_foto_bomba_url: 'https://qa.example.test/bomba-autorizacao-teste',
+      p_foto_painel_url: 'https://qa.example.test/painel-autorizacao-teste',
+      p_foto_recibo_url: 'https://qa.example.test/recibo-posto-autorizacao-teste',
+      p_latitude: -23.9, p_longitude: -46.4, p_endereco: null,
     });
-    await waitFor(() => expect(navigator.share).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'Recibo de abastecimento TOPAC',
-      files: expect.any(Array),
-    })));
+    expect(mocks.pdf).toHaveBeenCalledWith(expect.objectContaining({ id: 'abastecimento-teste', latitude: -23.9, longitude: -46.4 }));
+    await click('Compartilhar PDF');
+    await waitFor(() => expect(mocks.share).toHaveBeenCalledWith(expect.objectContaining({ files: [expect.any(File)] })));
+    expect(mocks.rpc.mock.calls.filter(c => isFinalization(c[0]))).toHaveLength(1);
   });
 
-  it('valida o modo interno usando arquivos locais da galeria sem abrir a câmera', async () => {
-    testState.search = '';
-    const qrFile = new File(['QR: POSTO-001'], 'qr-posto.png', { type: 'image/png' });
-    const painelFile = new File(['ODOMETRO: 123456 KM'], 'painel-km.png', { type: 'image/png' });
-    const bombaFile = new File(['TOTAL: 205,30; LITROS: 29,37; PRECO/L: 6,990'], 'bomba-combustivel.png', { type: 'image/png' });
-
+  it('bloqueia fotos e finalização até a administração liberar', async () => {
+    status = 'pendente';
     render(<AbastecimentoPage />);
-
-    await act(async () => {
-      fireEvent.change(screen.getByTestId('qr-galeria-input'), { target: { files: [qrFile] } });
-    });
-    await screen.findByText('QR validado');
-    expect(testState.scanImage).toHaveBeenCalledWith(qrFile, expect.objectContaining({ returnDetailedScanResult: true }));
-
-    await act(async () => {
-      fireEvent.change(screen.getByTestId('painel-teste-input'), { target: { files: [painelFile] } });
-    });
-    await screen.findByText(/Foto do painel salva/);
-
-    await act(async () => {
-      fireEvent.change(screen.getByTestId('bomba-teste-input'), { target: { files: [bombaFile] } });
-    });
-    await screen.findByText('Digite os dados do abastecimento');
-    fireEvent.change(screen.getByLabelText('Valor (R$)'), { target: { value: '205,30' } });
-    fireEvent.change(screen.getByLabelText('Litros'), { target: { value: '29,37' } });
-    fireEvent.change(screen.getByLabelText('Preço/L'), { target: { value: '6,99' } });
-    fireEvent.change(screen.getByLabelText('KM manual'), { target: { value: '123456' } });
-    expect(invoke).not.toHaveBeenCalled();
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Confirmar e gerar recibo' }));
-    });
-    await screen.findByText('Abastecimento registrado');
-    expect(uploadFoto).toHaveBeenNthCalledWith(1, 'abastecimento-fotos', 'acesso-1', 'painel', painelFile);
-    expect(uploadFoto).toHaveBeenNthCalledWith(2, 'abastecimento-fotos', 'acesso-1', 'bomba', bombaFile);
-    expect(gerarCupomAbastecimentoPdf).toHaveBeenCalledOnce();
+    await screen.findByText('Aguardando liberação');
+    expect(screen.queryByRole('button', { name: 'Iniciar abastecimento' })).not.toBeInTheDocument();
+    expect(mocks.upload).not.toHaveBeenCalled();
+    expect(mocks.rpc.mock.calls.some(c => isFinalization(c[0]))).toBe(false);
+    status = 'autorizado';
+    await click('Verificar liberação');
+    expect(await screen.findByRole('button', { name: 'Iniciar abastecimento' })).toBeEnabled();
   });
 
-
-  it('não apresenta os seletores temporários para um acesso de produção', async () => {
-    testState.registroTeste = false;
+  it('retoma todas as fotos persistidas, exige GPS e não grava se estiver ausente', async () => {
+    savedPhotos = { bomba_path: 'bomba.jpg', painel_path: 'painel.jpg', recibo_path: 'recibo.jpg' };
+    mocks.geo.mockResolvedValue({ latitude: null, longitude: null });
     render(<AbastecimentoPage />);
-    await screen.findByText('QR validado');
-    expect(screen.queryByTestId('painel-teste-input')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Selecionar foto do painel (teste)' })).not.toBeInTheDocument();
+    await screen.findByText('3 fotos prontas');
+    expect(mocks.upload).not.toHaveBeenCalled();
+    await click('Finalizar e gerar recibo');
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining('GPS é obrigatório')));
+    expect(mocks.rpc.mock.calls.some(c => isFinalization(c[0]))).toBe(false);
+    expect(mocks.pdf).not.toHaveBeenCalled();
   });
 
+  it('não repete o abastecimento quando apenas o upload do PDF falha', async () => {
+    savedPhotos = { bomba_path: 'bomba.jpg', painel_path: 'painel.jpg', recibo_path: 'recibo.jpg' };
+    mocks.upload.mockRejectedValueOnce(new Error('Falha de rede'));
+    render(<AbastecimentoPage />);
+    await click('Finalizar e gerar recibo');
+    await screen.findByText('Abastecimento concluído');
+    await waitFor(() => expect(mocks.warning).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: 'Compartilhar PDF' })).toBeEnabled();
+    expect(mocks.rpc.mock.calls.filter(c => isFinalization(c[0]))).toHaveLength(1);
+  });
 });

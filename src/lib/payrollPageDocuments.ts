@@ -263,8 +263,6 @@ export const analyzePayrollFile = async ({
         competenciaLabelDetected: null,
         companyNameDetected: null,
         cnpjDetected: null,
-        competenciaDetected: null,
-        competenciaLabelDetected: null,
         duplicateCopiesDetected: 1,
         usedOcr: page.usedOcr,
       } as PayrollPageDocument);

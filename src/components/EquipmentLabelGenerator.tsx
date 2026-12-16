@@ -14,7 +14,7 @@ import {
 
 const DPI = 300;
 const MM_TO_PX = DPI / 25.4;
-const STORAGE_BASE = 'https://djfjnxmbvjgweqzjvqtr.supabase.co/storage/v1/object/public/etiquetas-artes/fixed';
+const ART_BUCKET = 'etiquetas-artes';
 const SOURCE_CELL_WIDTH = 450;
 const SOURCE_CELL_HEIGHT = 620;
 
@@ -29,8 +29,6 @@ const FIXED_POSTER_ORDER = [
   'rcw900', 'cf2', 'gerador_portatil', 'gerador_estacionario',
 ] as const;
 
-const imageCache = new Map<string, Promise<HTMLImageElement>>();
-let syncPromise: Promise<void> | null = null;
 
 const posterPosition = (id: string) => {
   const index = FIXED_POSTER_ORDER.indexOf(id as (typeof FIXED_POSTER_ORDER)[number]);
@@ -41,40 +39,30 @@ const posterPosition = (id: string) => {
   };
 };
 
-const rowUrl = (row: number) => `${STORAGE_BASE}/posters-row-${row}.webp`;
-
-const loadImage = (src: string, bustCache = false) => {
-  const effectiveSrc = bustCache ? `${src}?v=${Date.now()}` : src;
-  if (!bustCache) {
-    const cached = imageCache.get(src);
-    if (cached) return cached;
-  }
-
-  const promise = new Promise<HTMLImageElement>((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Não foi possível carregar a arte final deste equipamento.'));
-    img.src = effectiveSrc;
-  });
-  if (!bustCache) imageCache.set(src, promise);
-  return promise;
-};
-
-const syncFixedPosters = async () => {
-  if (syncPromise) return syncPromise;
-  syncPromise = (async () => {
-    const { data, error } = await supabase.functions.invoke('etiquetas-artes-sync', { body: {} });
-    if (error) throw error;
-    if (data?.ok === false) throw new Error('Não foi possível sincronizar as artes finais.');
-    imageCache.clear();
+// Read the approved private artwork using the logged-in user's Storage policy.
+// A failed read must never trigger a synchronization/upload into the live bucket.
+export const loadFixedPosterRow = (row: number, cache: Map<number, Promise<HTMLImageElement>>) => {
+  if (!Number.isInteger(row) || row < 1 || row > 7) return Promise.reject(new Error('Faixa de etiquetas inválida.'));
+  const cached = cache.get(row);
+  if (cached) return cached;
+  const promise = (async () => {
+    const { data, error } = await supabase.storage.from(ART_BUCKET).download(`fixed/posters-row-${row}.webp`);
+    if (error || !data) throw new Error('Não foi possível acessar a arte final. Verifique seu acesso e tente novamente.');
+    const objectUrl = URL.createObjectURL(data);
+    try {
+      return await new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('Não foi possível abrir a arte final deste equipamento.'));
+        img.src = objectUrl;
+      });
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
   })();
-
-  try {
-    await syncPromise;
-  } finally {
-    syncPromise = null;
-  }
+  cache.set(row, promise);
+  void promise.catch(() => { if (cache.get(row) === promise) cache.delete(row); });
+  return promise;
 };
 
 const fitText = (
@@ -160,7 +148,7 @@ const renderFixedLabel = async (
   patrimonio: string,
   serie: string,
   sizeKey: LabelSizeKey,
-  allowSync: boolean,
+  cache: Map<number, Promise<HTMLImageElement>>,
 ) => {
   const size = LABEL_SIZES[sizeKey];
   const width = Math.round(size.widthMm * MM_TO_PX);
@@ -174,17 +162,7 @@ const renderFixedLabel = async (
   ctx.imageSmoothingQuality = 'high';
 
   const { row, col } = posterPosition(item.id);
-  const src = rowUrl(row);
-  let rowImage: HTMLImageElement;
-
-  try {
-    rowImage = await loadImage(src);
-  } catch (firstError) {
-    imageCache.delete(src);
-    if (!allowSync) throw firstError;
-    await syncFixedPosters();
-    rowImage = await loadImage(src, true);
-  }
+  const rowImage = await loadFixedPosterRow(row, cache);
 
   const art = drawPosterContain(ctx, rowImage, col, width, height);
   drawEditableValue(ctx, art, patrimonio, 0.407);
@@ -204,6 +182,8 @@ const EquipmentLabelGenerator: React.FC<Props> = ({ embedded = false }) => {
   const [renderError, setRenderError] = useState('');
   const [retryKey, setRetryKey] = useState(0);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imageCache = useRef(new Map<number, Promise<HTMLImageElement>>());
+  useEffect(() => () => imageCache.current.clear(), []);
 
   const selected = useMemo(
     () => EQUIPMENT_LABEL_CATALOG.find((item) => item.id === selectedId) || EQUIPMENT_LABEL_CATALOG[0],
@@ -225,7 +205,16 @@ const EquipmentLabelGenerator: React.FC<Props> = ({ embedded = false }) => {
     setRendering(true);
     setRenderError('');
 
-    renderFixedLabel(canvas, selected, patrimonio, serie, sizeKey, true)
+    const buffer = document.createElement('canvas');
+    renderFixedLabel(buffer, selected, patrimonio, serie, sizeKey, imageCache.current)
+      .then(() => {
+        if (!active) return;
+        canvas.width = buffer.width;
+        canvas.height = buffer.height;
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Canvas indisponível para gerar a etiqueta.');
+        context.drawImage(buffer, 0, 0);
+      })
       .catch((error) => {
         console.error('[etiquetas] arte final', error);
         if (active) setRenderError(error instanceof Error ? error.message : 'Falha ao carregar a arte final.');
@@ -243,16 +232,10 @@ const EquipmentLabelGenerator: React.FC<Props> = ({ embedded = false }) => {
     setRenderError('');
   };
 
-  const retry = async () => {
-    setRendering(true);
+  const retry = () => {
+    imageCache.current.clear();
     setRenderError('');
-    try {
-      await syncFixedPosters();
-      setRetryKey((value) => value + 1);
-    } catch (error) {
-      setRenderError(error instanceof Error ? error.message : 'Falha ao sincronizar as artes finais.');
-      setRendering(false);
-    }
+    setRetryKey((value) => value + 1);
   };
 
   const fileBase = `${selected.brand}-${selected.model}-${patrimonio || 'sem-patrimonio'}`.replace(/[^a-zA-Z0-9_-]+/g, '-');
@@ -351,7 +334,7 @@ const EquipmentLabelGenerator: React.FC<Props> = ({ embedded = false }) => {
               <div className="mt-5 rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-sm text-red-200">
                 <div className="font-bold">{renderError}</div>
                 <Button variant="outline" size="sm" onClick={retry} className="mt-3 border-red-400/40">
-                  <RefreshCw className="mr-2 h-4 w-4" />Sincronizar artes e tentar novamente
+                  <RefreshCw className="mr-2 h-4 w-4" />Tentar carregar novamente
                 </Button>
               </div>
             )}

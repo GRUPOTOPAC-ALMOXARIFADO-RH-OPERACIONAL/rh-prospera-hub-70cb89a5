@@ -36,7 +36,9 @@ describe('payrollDocumentsV2 — layout real ADTO ALQUI', () => {
     expect(metadata.companyNameDetected).toBe('ALQUI OBRAS LTDA');
     expect(metadata.cnpjDetected).toBe('14.464.586/0001-50');
     expect(metadata.competenciaDetected).toBe('2026-08');
-    expect(metadata.netAmountDetected).toBe(1277);
+    // ADTO reconciliation uses the actual bank credit; the rounded receipt total remains separately parseable.
+    expect(metadata.netAmountDetected).toBe(1277.59);
+    expect(extractLikelyAmount(text)).toBe(1277);
     expect(metadata.duplicateCopiesDetected).toBe(2);
   });
 

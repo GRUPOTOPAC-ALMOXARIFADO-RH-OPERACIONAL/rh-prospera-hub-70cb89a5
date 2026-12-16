@@ -171,14 +171,15 @@ describe('VR proporcional por admissão', () => {
     })).toBe(false);
   });
 
-  it('preserva a regra atual de VT sem proporcionalidade de admissão', () => {
+  it('aplica a regra atual de VT proporcional desde a admissão sem herdar faltas anteriores', () => {
     const emp = employee({ id: 'vt', dataAdmissao: '2026-10-14', vtDiario: 10 });
     const rows = buildVTReportRows([emp], [entry(emp.id, '2026-09', 2)], 22, '2026-10');
     expect(rows).toHaveLength(1);
-    expect(rows[0].diasPrevistos).toBe(22);
-    expect(rows[0].diasDescontados).toBe(2);
-    expect(rows[0].diasFinais).toBe(20);
-    expect(rows[0].valorTotal).toBe(200);
+    expect(rows[0].tipoCalculo).toBe('PROPORCIONAL_ADMISSAO');
+    expect(rows[0].diasPrevistos).toBe(13);
+    expect(rows[0].diasDescontados).toBe(0);
+    expect(rows[0].diasFinais).toBe(13);
+    expect(rows[0].valorTotal).toBe(130);
   });
 });
 

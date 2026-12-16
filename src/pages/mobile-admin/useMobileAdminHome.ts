@@ -50,11 +50,11 @@ const toModuloKeyFromLegacy = (raw: any) => {
   const codigo = String(raw?.codigo || "").toLowerCase();
   const rota = String(raw?.rota || "").toLowerCase();
 
+  if (rota.includes("/mobile/admin/documentos-rh") || codigo.includes("documentos_rh") || codigo.includes("documentos-rh")) return "documentos-rh";
   if (rota.includes("/mobile/admin/rh") || codigo.includes("rh")) return "rh";
   if (rota.includes("/mobile/admin/faturamento") || codigo.includes("faturamento")) return "faturamento";
   if (rota.includes("/mobile/admin/financeiro") || codigo.includes("financeiro")) return "financeiro";
   if (rota.includes("/mobile/admin/abastecimento") || codigo.includes("abastecimento")) return "abastecimento";
-  if (rota.includes("/mobile/admin/documentos-rh") || codigo.includes("documentos_rh")) return "documentos-rh";
   if (rota.includes("/mobile/admin/config") || codigo.includes("mobile_admin") || codigo.includes("config")) {
     return "config";
   }
@@ -73,7 +73,7 @@ const convertLegacyHomeShape = (
   const normalizedMap = new Map<string, MobileAdminModulo>();
   for (const item of sourceModulos) {
     const modulo = toModuloKeyFromLegacy(item);
-    if (!modulo || modulo === "dashboard") continue;
+    if (!modulo) continue;
     if (normalizedMap.has(modulo)) continue;
 
     normalizedMap.set(modulo, {

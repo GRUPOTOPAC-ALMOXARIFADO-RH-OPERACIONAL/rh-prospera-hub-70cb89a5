@@ -720,7 +720,7 @@ export const parsePayrollPdf = async ({ file, employees, kind, netAmountByEmploy
 
 const inflateRaw = async (bytes: Uint8Array) => {
   if (typeof DecompressionStream === 'undefined') throw new Error('ZIP compactado não suportado neste navegador. Envie os PDFs individualmente.');
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  const stream = new Blob([new Uint8Array(bytes)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 };
 
@@ -755,7 +755,7 @@ export const extractPdfFilesFromZip = async (file: File): Promise<File[]> => {
     else if (method === 8) bytes = await inflateRaw(compressed);
     else continue;
     if (uncompressedSize && bytes.length !== uncompressedSize) throw new Error(`ZIP inválido em ${name}`);
-    results.push(new File([bytes], name.split('/').pop() || 'comprovante.pdf', { type: 'application/pdf' }));
+    results.push(new File([new Uint8Array(bytes)], name.split('/').pop() || 'comprovante.pdf', { type: 'application/pdf' }));
   }
   if (!results.length) throw new Error('Nenhum PDF foi encontrado dentro do ZIP.');
   return results;

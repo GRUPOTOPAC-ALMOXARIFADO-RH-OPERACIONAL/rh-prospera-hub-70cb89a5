@@ -231,8 +231,10 @@ export const splitMultiEmployeePayrollPages = ({
 
   for (const page of pages) {
     const pageCompact = normalize(page.text);
-    const summaryPage = pageCompact.includes('RESUMO')
+    const summaryPage = /\bR\s*E\s*S\s*U\s*M\s*O\b/.test(pageCompact)
       && (pageCompact.includes('TOTAL DE FUNCIONARIOS') || pageCompact.includes('LANCAMENTOS'));
+    // A consolidated summary is never an individual continuation, even if OCR repeats a name.
+    if (summaryPage) { carryEmployee = null; continue; }
     const markers: Array<{ index: number; employee: PayrollEmployeeMatch }> = [];
 
     page.lines.forEach((line, index) => {
@@ -245,8 +247,7 @@ export const splitMultiEmployeePayrollPages = ({
     markers.sort((a, b) => a.index - b.index);
 
     if (!markers.length) {
-      if (carryEmployee && !summaryPage) append(carryEmployee, page, page.lines);
-      if (summaryPage) carryEmployee = null;
+      if (carryEmployee) append(carryEmployee, page, page.lines);
       continue;
     }
 

@@ -99,6 +99,7 @@ const MovimentoDiarioPage: React.FC = () => {
           falta: 0,
           atraso: 0,
           he50: 0,
+          he60: 0,
           he100: 0,
           adicional: 0,
           desconto: 0,
@@ -248,7 +249,7 @@ const MovimentoDiarioPage: React.FC = () => {
           <table className="w-full text-sm">
             <thead className="bg-muted">
               <tr>
-                {['Funcionario','Faltas','Atrasos','HE 50','HE 100','Adic.','Desc.','Adiant.'].map((header) => (
+                {['Funcionario','Faltas','Atrasos','HE 50','HE 60','HE 100','Adic.','Desc.','Adiant.'].map((header) => (
                   <th key={header} className="px-3 py-2 text-left text-xs font-medium text-muted-foreground uppercase">{header}</th>
                 ))}
               </tr>
@@ -263,6 +264,7 @@ const MovimentoDiarioPage: React.FC = () => {
                     <td className="px-3 py-2">{totais.falta}</td>
                     <td className="px-3 py-2">{totais.atraso}h</td>
                     <td className="px-3 py-2">{totais.he50}h</td>
+                    <td className="px-3 py-2">{totais.he60}h</td>
                     <td className="px-3 py-2">{totais.he100}h</td>
                     <td className="px-3 py-2">{formatCurrency(totais.adicional)}</td>
                     <td className="px-3 py-2">{formatCurrency(totais.desconto)}</td>

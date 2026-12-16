@@ -58,7 +58,7 @@ const defaultEntry = (emp: any, competencia: string, diasUteis: number) => ({
   vtDesconto: 0,
   comissaoBase: 0,
   insalubridadeAplicada: employeeHasInsalubridade(emp),
-  statusConferencia: 'pendente',
+  statusConferencia: 'pendente' as const,
   observacoes: '',
 });
 

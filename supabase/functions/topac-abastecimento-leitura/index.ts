@@ -2,16 +2,21 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 const OCR_URL = "https://rh-prospera-hub-70cb89a5.vercel.app/api/abastecimento-ocr";
+const cors = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-headers": "authorization, x-client-info, apikey, content-type",
+  "access-control-allow-methods": "POST, OPTIONS",
+};
 const respond = (data: unknown, status = 200) => new Response(JSON.stringify(data), {
   status,
-  headers: { "content-type": "application/json", "cache-control": "no-store" },
+  headers: { ...cors, "content-type": "application/json", "cache-control": "no-store" },
 });
 const uuid = (v: unknown) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(v || ""));
 const allowedPhoto = (raw: unknown) => {
   try {
     const u = new URL(String(raw || ""));
     return u.protocol === "https:"
-      && u.hostname === "djfjnxmbvjgweqzjvqtr.supabase.co"
+      && u.origin === new URL(Deno.env.get("SUPABASE_URL") || "").origin && !u.username && !u.password
       && (
         u.pathname.startsWith("/storage/v1/object/public/abastecimento-fotos/")
         || u.pathname.startsWith("/storage/v1/object/public/ponto-veiculo/")
@@ -24,10 +29,12 @@ const numberValue = (v: unknown) => {
 };
 async function ocr(fileUrl: string | null, tipo: string) {
   if (!fileUrl || !allowedPhoto(fileUrl)) return { ok: false, error: "foto_ausente_ou_invalida" };
+  const token = Deno.env.get("TOPAC_OCR_INTERNAL_TOKEN");
+  if (!token || token.length < 32) return { ok: false, error: "ocr_nao_configurado" };
   try {
     const r = await fetch(OCR_URL, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", authorization: "Bearer " + token },
       body: JSON.stringify({ fileUrl, tipo }),
     });
     const data = await r.json().catch(() => ({}));
@@ -66,6 +73,7 @@ async function rpc(url: string, anon: string, name: string, body: Record<string,
 }
 
 Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
   if (req.method !== "POST") return respond({ ok: false, error: "method_not_allowed" }, 405);
   const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
   const anon = Deno.env.get("SUPABASE_ANON_KEY") || "";
@@ -84,6 +92,20 @@ Deno.serve(async (req: Request) => {
       return respond({ ok: false, error: "fotos_invalidas" }, 400);
     }
 
+    // Validate access and match the stored photo paths before making provider calls.
+    const savedPhotos = await rpc(supabaseUrl, anon, "app_mecanico_abastecimento_fotos_salvas", {
+      p_acesso_id: acessoId, p_autorizacao_id: autorizacaoId,
+    });
+    const pathOf = (value: string | null) => {
+      try { return decodeURIComponent(new URL(value || "").pathname.split("/abastecimento-fotos/")[1] || ""); }
+      catch { return ""; }
+    };
+    if (!savedPhotos?.ok || !savedPhotos.bomba_path || !savedPhotos.painel_path || !savedPhotos.recibo_path ||
+        pathOf(fotoBombaUrl) !== savedPhotos.bomba_path ||
+        pathOf(fotoPainelUrl) !== savedPhotos.painel_path ||
+        pathOf(fotoReciboUrl) !== savedPhotos.recibo_path) {
+      return respond({ ok: false, error: "fotos_nao_autorizadas" }, 403);
+    }
     const [pumpRaw, panelRaw, receiptRaw] = await Promise.all([
       ocr(fotoBombaUrl, "bomba"),
       ocr(fotoPainelUrl, "painel_km"),
