@@ -8,14 +8,15 @@ import { UNIFORM_TYPES, type DeliveryItem } from '@/data/deliveries';
 import MaterialRequestPage from '@/pages/MaterialRequestPage';
 import { Shirt, Plus, Trash2, FileText, Search, Package, ArrowDownCircle, RefreshCw, AlertTriangle, History, ChevronDown, ClipboardList, ArrowUpCircle } from 'lucide-react';
 import { toast } from 'sonner';
+import { formatDate } from '@/lib/calculations';
 
 const db = supabase as any;
 type Unidade = 'SAO_PAULO' | 'PRAIA_GRANDE' | 'GOIANIA';
 type Mode = 'painel' | 'estoque' | 'entregas' | 'historico' | 'solicitacao';
 type StockMetric = 'variacoes' | 'quantidade' | 'reposicao' | 'sem_saldo';
 type Stock = { id:string; unidade:Unidade; tipo:string; tamanho:string; modelo:string; saldo:number; minimo:number; observacao:string|null; atualizado_em:string };
-type RecordedDelivery = { id:string; funcionario_id:string; company_id:string; unidade:Unidade; data_entrega:string; itens:DeliveryItem[]; gerado_por:string; criado_em:string };
-type Move={id:string;estoque_id:string;tipo:'entrada'|'contagem'|'saida';quantidade:number;saldo_antes:number;saldo_depois:number;funcionario_id:string|null;criado_em:string;observacao:string|null};
+type RecordedDelivery = { id:string; funcionario_id:string; company_id:string; unidade:Unidade; data_entrega:string; itens:DeliveryItem[]; gerado_por:string; criado_em:string; cancelado_em:string|null; cancelado_por:string|null; cancelamento_motivo:string|null };
+type Move={id:string;estoque_id:string;tipo:'entrada'|'contagem'|'saida';quantidade:number;saldo_antes:number;saldo_depois:number;funcionario_id:string|null;criado_em:string;observacao:string|null;cancelado_em:string|null;cancelado_por:string|null};
 type Line = { key:string; estoqueId:string; quantidade:number };
 const UNIDADES:{value:Unidade;label:string}[]=[
   {value:'SAO_PAULO',label:'São Paulo'},
@@ -67,6 +68,7 @@ const UniformePage:React.FC=()=>{
   const [stock,setStock]=useState<Stock[]>([]);
   const [history,setHistory]=useState<RecordedDelivery[]>([]);
   const [movements,setMovements]=useState<Move[]>([]);
+  const [cancellerNames,setCancellerNames]=useState<Record<string,string>>({});
   const [loading,setLoading]=useState(true);
   const [busy,setBusy]=useState(false);
   const [stockError,setStockError]=useState('');
@@ -85,10 +87,11 @@ const UniformePage:React.FC=()=>{
 
   const refresh=useCallback(async()=>{
     setLoading(true);setStockError('');
-    const [s,h,m]=await Promise.all([
+    const [s,h,m,p]=await Promise.all([
       db.from('uniforme_estoque').select('id,unidade,tipo,tamanho,modelo,saldo,minimo,observacao,atualizado_em').order('tipo').order('tamanho').order('modelo'),
-      db.from('uniforme_entregas').select('id,funcionario_id,company_id,unidade,data_entrega,itens,gerado_por,criado_em').order('criado_em',{ascending:false}).limit(80),
-      db.from('uniforme_movimentos').select('id,estoque_id,tipo,quantidade,saldo_antes,saldo_depois,funcionario_id,criado_em,observacao').order('criado_em',{ascending:false}).limit(200),
+      db.from('uniforme_entregas').select('id,funcionario_id,company_id,unidade,data_entrega,itens,gerado_por,criado_em,cancelado_em,cancelado_por,cancelamento_motivo').order('criado_em',{ascending:false}).limit(80),
+      db.from('uniforme_movimentos').select('id,estoque_id,tipo,quantidade,saldo_antes,saldo_depois,funcionario_id,criado_em,observacao,cancelado_em,cancelado_por').order('criado_em',{ascending:false}).limit(200),
+      db.from('profiles').select('user_id,nome_completo,email'),
     ]);
     if(s.error){setStockError('Não foi possível carregar o estoque: '+s.error.message);setStock([]);}
     else setStock((s.data||[]) as Stock[]);
@@ -96,6 +99,7 @@ const UniformePage:React.FC=()=>{
     else setHistory((h.data||[]) as RecordedDelivery[]);
     if(m.error)toast.error('Movimentações de uniformes indisponíveis: '+m.error.message);
     else setMovements((m.data||[]) as Move[]);
+    if(!p.error)setCancellerNames(Object.fromEntries((p.data||[]).map((profile:any)=>[profile.user_id,profile.nome_completo||profile.email||'Usuário administrativo'])));
     setLoading(false);
   },[]);
   useEffect(()=>{void refresh();},[refresh]);
@@ -215,6 +219,22 @@ const UniformePage:React.FC=()=>{
     navigate('/entrega-impressao',{state:{previewData:{delivery:{
       id:d.id,type:'uniforme' as const,date:d.data_entrega,items:d.itens,
     },employee,company:co,returnPath:'/admin/uniformes'}}});
+  };
+  const cancelDelivery=async(d:RecordedDelivery)=>{
+    if(busy||d.cancelado_em)return;
+    const motivo=window.prompt('Informe o motivo do cancelamento/estorno da entrega:');
+    if(motivo===null)return;
+    const motivoLimpo=motivo.trim();
+    if(motivoLimpo.length<5){toast.error('Informe um motivo com pelo menos 5 caracteres.');return;}
+    if(!window.confirm('Esta operação cancelará a entrega e devolverá as quantidades ao estoque. Deseja continuar?'))return;
+    setBusy(true);
+    const r=await db.rpc('uniforme_cancelar_entrega',{p_entrega_id:d.id,p_motivo:motivoLimpo});
+    setBusy(false);
+    if(r.error){toast.error('Entrega não cancelada: '+r.error.message);return;}
+    const result=(r.data||{}) as {already_cancelled?:boolean;total_pecas?:number};
+    await refresh();
+    if(result.already_cancelled){toast.info('Esta entrega já estava cancelada. O estoque não foi alterado novamente.');return;}
+    toast.success('Entrega cancelada. '+Number(result.total_pecas||0)+' peça(s) devolvida(s) ao estoque.');
   };
 
   return <div className="space-y-5 animate-fade-in">
@@ -391,21 +411,37 @@ const UniformePage:React.FC=()=>{
     </div>}
     {mode==='solicitacao'&&<MaterialRequestPage tipo="UNIFORME" />}
     {mode==='historico'&&<div className="card-premium p-5 space-y-3">
-      <h2 className="font-bold flex items-center gap-2"><History className="h-4 w-4"/>Entregas confirmadas / reimpressão</h2>
-      <p className="text-xs text-muted-foreground">A reimpressão consulta a ficha já registrada: nenhuma segunda baixa de estoque.</p>
+      <h2 className="font-bold flex items-center gap-2"><History className="h-4 w-4"/>Entregas confirmadas / cancelamento / reimpressão</h2>
+      <p className="text-xs text-muted-foreground">A reimpressão consulta a ficha ativa já registrada e nunca movimenta estoque. Entregas canceladas permanecem visíveis para auditoria.</p>
       {!unit&&<p className="text-sm text-muted-foreground">Escolha uma unidade para ver suas entregas.</p>}
       {unit&&history.filter(d=>d.unidade===unit).length===0&&<p className="text-sm text-muted-foreground">Nenhuma entrega confirmada nessa unidade.</p>}
-      {history.filter(d=>d.unidade===unit).map(d=><div key={d.id} className="border-b py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="text-sm"><strong>{employees.find(e=>e.id===d.funcionario_id)?.name||'Funcionário cadastrado'}</strong>
-          <p className="text-xs text-muted-foreground">{new Date(d.criado_em).toLocaleString('pt-BR')} • {d.itens.map(i=>i.tipo+' '+i.tamanho+' x'+i.quantidade).join('; ')}</p></div>
-        <Button variant="outline" size="sm" onClick={()=>reprint(d)}>Reimprimir ficha</Button>
-      </div>)}
+      {history.filter(d=>d.unidade===unit).map(d=>{
+        const cancelled=Boolean(d.cancelado_em);
+        return <div key={d.id} className={`border-b py-3 flex flex-wrap items-center justify-between gap-3 ${cancelled?'opacity-75':''}`}>
+          <div className="text-sm min-w-0">
+            <div className="flex flex-wrap items-center gap-2"><strong>{employees.find(e=>e.id===d.funcionario_id)?.name||'Funcionário cadastrado'}</strong>
+              {cancelled&&<span className="rounded bg-destructive/15 px-2 py-0.5 text-[10px] font-bold text-destructive">CANCELADA</span>}
+            </div>
+            <p className="text-xs text-muted-foreground">Data da entrega: {formatDate(d.data_entrega)} • Registrada: {new Date(d.criado_em).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'})} • {d.itens.map(i=>i.tipo+' '+i.tamanho+' x'+i.quantidade).join('; ')}</p>
+            {cancelled&&<div className="mt-1 text-xs text-destructive/90">
+              <p>Cancelada em: {d.cancelado_em?new Date(d.cancelado_em).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}):'—'}</p>
+              <p>Motivo: {d.cancelamento_motivo||'—'}</p>
+              <p>Responsável: {(d.cancelado_por&&cancellerNames[d.cancelado_por])||'Usuário administrativo'}</p>
+            </div>}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {!cancelled&&<Button variant="outline" size="sm" onClick={()=>reprint(d)} disabled={busy}>Reimprimir ficha</Button>}
+            {!cancelled&&<Button variant="destructive" size="sm" onClick={()=>void cancelDelivery(d)} disabled={busy}>CANCELAR ENTREGA</Button>}
+            {cancelled&&<Button variant="outline" size="sm" disabled>Ficha cancelada</Button>}
+          </div>
+        </div>;
+      })}
       <h3 className="font-bold pt-4">Movimentações de estoque</h3>
       <p className="text-xs text-muted-foreground">Contagens, entradas e saídas confirmadas, com saldo antes/depois.</p>
       {movements.filter(m=>stock.some(s=>s.id===m.estoque_id&&s.unidade===unit)).map(m=>{
         const s=stock.find(s=>s.id===m.estoque_id);
         return <div key={m.id} className="border-b py-2 text-sm flex flex-wrap justify-between gap-2">
-          <span>{new Date(m.criado_em).toLocaleString('pt-BR')} • <strong>{m.tipo==='saida'?'Saída':m.tipo==='entrada'?'Entrada':'Contagem'}</strong> • {s?.tipo} {s?.modelo} {s?.tamanho}
+          <span>{new Date(m.criado_em).toLocaleString('pt-BR')} • <strong>{m.tipo==='saida'?'Saída':m.tipo==='entrada'?'Entrada':'Contagem'}{m.cancelado_em?' • CANCELADA':''}</strong> • {s?.tipo} {s?.modelo} {s?.tamanho}
             {m.funcionario_id?' • '+(employees.find(e=>e.id===m.funcionario_id)?.name||'Colaborador'):''}</span>
           <span className="font-semibold">{m.saldo_antes} → {m.saldo_depois} ({m.tipo==='saida'?'-':'+'}{m.quantidade})</span>
           {m.observacao&&<p className="basis-full text-xs text-muted-foreground">{m.observacao}</p>}
