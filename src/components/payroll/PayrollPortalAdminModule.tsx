@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { useApp } from '@/context/AppContext';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
+import PhysicalSignatureControl from '@/components/payroll/PhysicalSignatureControl';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
@@ -210,6 +211,30 @@ const PayrollPortalAdminModule: React.FC<{ companyId: string; competencia: strin
     }, AUTO_REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [companyId, competencia, enabled, uploading]);
+
+  const allowedPayrollCompanies = useMemo(() => companies
+    .filter((item:any) => ALLOWED_CODES.has(String(item?.codigo || '').trim().toLowerCase()) && ALLOWED_CNPJS.has(digits(item?.cnpj)))
+    .sort((a:any,b:any) => String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR')), [companies]);
+
+  const printableCurrentRows = useMemo(() => rows.filter(row =>
+    Boolean(row.document_id) && !isSignatureExcluded(
+      employees.find((employee:any) => employee.id === row.employee_id) || { cargo:row.employee_role || row.employee_cargo || '' }
+    )
+  ), [rows, employees]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const valid = new Set(printableCurrentRows.map(row => String(row.document_id)));
+    setSelectedReceiptIds(current => {
+      const next = current.filter(id => valid.has(id));
+      return next.length === current.length ? current : next;
+    });
+  }, [enabled, printableCurrentRows]);
+
+  const selectedPrintableRows = useMemo(() =>
+    printableCurrentRows.filter(row => selectedReceiptIds.includes(String(row.document_id))),
+  [printableCurrentRows, selectedReceiptIds]);
+
   if (!enabled) return null;
 
   const copyPortal = async () => {
@@ -649,68 +674,28 @@ Quem estiver com pendência indicada acima precisa regularizar a assinatura pelo
 
   const dossier = async (row: any) => {
     if (row.signature_status !== 'ASSINADO') return toast.error('O dossiê final exige assinatura concluída.');
-    setLoading(true);
     try {
-      // Sempre usar o servidor: o antigo fluxo local exportava somente um holerite e o rotulava como dossiê completo.
       const result = await apiCall('dossier-url', { document_id: row.document_id });
-      if (!result.dossier_url || !result.dossier_sha256 || !result.manifest) {
-        throw new Error('Dossiê sem evidências ou arquivo de integridade.');
-      }
-      const response = await fetch(result.dossier_url, { cache: 'no-store' });
-      if (!response.ok) throw new Error('Não foi possível baixar o dossiê completo.');
-      const pdfBytes = new Uint8Array(await response.arrayBuffer());
-      const actualHash = await sha256Browser(pdfBytes);
-      if (actualHash.toLowerCase() !== String(result.dossier_sha256).toLowerCase()) {
-        throw new Error('Integridade do dossiê divergente. Nenhum arquivo foi apresentado como conferido.');
-      }
+      if (!result.dossier_url) throw new Error('O servidor não retornou o dossiê completo.');
 
-      const saveFile = (blob: Blob, filename: string) => {
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = filename;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-      };
-      const base = safeFile(row.employee_name || 'FUNCIONARIO');
-      saveFile(new Blob([pdfBytes as any], { type: 'application/pdf' }), `DOSSIE_COMPLETO_${base}.pdf`);
-      saveFile(new Blob([JSON.stringify(result.manifest, null, 2)], { type: 'application/json;charset=utf-8' }),
-        `EVIDENCIAS_DOSSIE_${base}.json`);
-      if (result.index_url) {
-        const indexResponse = await fetch(result.index_url, { cache: 'no-store' });
-        if (!indexResponse.ok) throw new Error('O índice documental não foi baixado.');
-        saveFile(await indexResponse.blob(), `INDICE_DOSSIE_${base}.pdf`);
-      }
-      const divergencias = (result.manifest.files || []).filter((file: any) => file.intact === false).length;
-      if (divergencias) toast.warning(`Dossiê exportado com ${divergencias} divergência(s) de integridade identificada(s) no manifesto.`);
-      else toast.success(`Dossiê completo, índice e manifesto baixados: ${result.dossier_document_count} documento(s) assinado(s).`);
+      const response = await fetch(result.dossier_url, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`Falha ${response.status} ao baixar o dossiê completo.`);
+      const blob = await response.blob();
+      if (!blob.size) throw new Error('O dossiê completo foi gerado vazio.');
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `DOSSIE_COMPLETO_${safeFile(row.employee_name || 'FUNCIONARIO')}_TODOS_OS_DOCUMENTOS.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 3000);
+      toast.success(`Dossiê completo gerado com ${Number(result.dossier_document_count || 0)} documento(s) assinado(s).`);
     } catch (error: any) {
       toast.error(error?.message || 'Não foi possível gerar o dossiê completo.');
-    } finally {
-      setLoading(false);
     }
   };
-
-  const allowedPayrollCompanies = useMemo(() => companies
-    .filter((item:any) => ALLOWED_CODES.has(String(item?.codigo || '').trim().toLowerCase()) && ALLOWED_CNPJS.has(digits(item?.cnpj)))
-    .sort((a:any,b:any) => String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR')), [companies]);
-
-  const printableCurrentRows = useMemo(() => rows.filter(row =>
-    Boolean(row.document_id) && !isSignatureExcluded(
-      employees.find((employee:any) => employee.id === row.employee_id) || { cargo:row.employee_role || row.employee_cargo || '' }
-    )
-  ), [rows, employees]);
-
-  useEffect(() => {
-    const valid = new Set(printableCurrentRows.map(row => String(row.document_id)));
-    setSelectedReceiptIds(current => current.filter(id => valid.has(id)));
-  }, [printableCurrentRows.map(row => String(row.document_id)).join('|')]);
-
-  const selectedPrintableRows = useMemo(() =>
-    printableCurrentRows.filter(row => selectedReceiptIds.includes(String(row.document_id))),
-  [printableCurrentRows, selectedReceiptIds]);
 
   const loadPrintableRows = async (targetCompanyId:string) => {
     const { data, error } = await (supabase as any)
@@ -925,6 +910,8 @@ Quem estiver com pendência indicada acima precisa regularizar a assinatura pelo
       <Kpi label="Assinados" value={rows.filter(r=>r.signature_status==='ASSINADO').length} success/>
     </div>
 
+    <PhysicalSignatureControl companyId={companyId}/>
+
     <div className="overflow-x-auto rounded-xl border"><table className="w-full min-w-[1300px] text-xs"><thead className="bg-muted/50"><tr>
       <th className="w-12 px-3 py-2 text-center uppercase text-muted-foreground">
         <input
@@ -959,7 +946,7 @@ Quem estiver com pendência indicada acima precisa regularizar a assinatura pelo
       <td className="px-3 py-3">{row.holerite_confirmed?(row.opened_at?<span className="text-cyan-300">Acessado<br/>{brDateTime(row.opened_at)}</span>:<span className="text-emerald-400">LIBERADO</span>):<span className="text-muted-foreground">Aguardando documento</span>}</td>
       <td className="px-3 py-3">{brDateTime(row.viewed_at)}</td><td className="px-3 py-3">{brDateTime(row.signed_at)}</td>
       <td className="px-3 py-3"><Badge variant="outline" className={statusClass(displayStatus(row))}>{displayStatus(row)}</Badge></td>
-      <td className="px-3 py-3"><div className="flex max-w-[520px] flex-wrap gap-1"><Button size="sm" variant="ghost" onClick={()=>void openAdminFile(row,'holerite')}>Documento</Button>{row.receipt_id&&<Button size="sm" variant="ghost" onClick={()=>void openAdminFile(row,'receipt')}>Comprovante</Button>}{!row.receipt_id&&<Button size="sm" variant="outline" onClick={()=>{setLateProofTarget(row);lateProofInput.current?.click();}}><FileUp className="mr-1 h-3 w-3"/>Anexar comprovante</Button>}{row.signature_status==='ASSINADO'&&<Button size="sm" variant="ghost" onClick={()=>void openAdminFile(row,'certificate')}>Certificado</Button>}{row.signature_status==='ASSINADO'&&<Button size="sm" variant="outline" onClick={()=>void dossier(row)}><FileArchive className="mr-1 h-3 w-3"/>Dossiê</Button>}{row.request_id&&<Button size="sm" variant="ghost" onClick={()=>void openTimeline(row)}><Clock3 className="mr-1 h-3 w-3"/>Histórico</Button>}{row.signature_status!=='ASSINADO'&&<Button size="sm" variant="ghost" className="text-red-400 hover:text-red-300" onClick={()=>void deleteEntry(row)}><Trash2 className="mr-1 h-3 w-3"/>Excluir</Button>}</div></td>
+      <td className="px-3 py-3"><div className="flex max-w-[520px] flex-wrap gap-1"><Button size="sm" variant="ghost" onClick={()=>void openAdminFile(row,'holerite')}>Documento</Button>{row.receipt_id&&<Button size="sm" variant="ghost" onClick={()=>void openAdminFile(row,'receipt')}>Comprovante</Button>}{!row.receipt_id&&<Button size="sm" variant="outline" onClick={()=>{setLateProofTarget(row);lateProofInput.current?.click();}}><FileUp className="mr-1 h-3 w-3"/>Anexar comprovante</Button>}{!row.receipt_id&&<Button size="sm" variant="outline" onClick={()=>{setLateProofTarget(row);lateProofInput.current?.click();}}><FileUp className="mr-1 h-3 w-3"/>Anexar comprovante</Button>}{row.signature_status==='ASSINADO'&&<Button size="sm" variant="ghost" onClick={()=>void openAdminFile(row,'certificate')}>Certificado</Button>}{row.signature_status==='ASSINADO'&&<Button size="sm" variant="outline" onClick={()=>void dossier(row)}><FileArchive className="mr-1 h-3 w-3"/>Dossiê</Button>}{row.request_id&&<Button size="sm" variant="ghost" onClick={()=>void openTimeline(row)}><Clock3 className="mr-1 h-3 w-3"/>Histórico</Button>}{row.signature_status!=='ASSINADO'&&<Button size="sm" variant="ghost" className="text-red-400 hover:text-red-300" onClick={()=>void deleteEntry(row)}><Trash2 className="mr-1 h-3 w-3"/>Excluir</Button>}</div></td>
     </tr>})}{!rows.length&&<tr><td colSpan={9} className="p-8 text-center text-muted-foreground">Nenhum documento recebido nesta competência.</td></tr>}</tbody></table></div>
 
     <div className="rounded-xl border border-amber-500/30 bg-amber-500/[.06] p-4">

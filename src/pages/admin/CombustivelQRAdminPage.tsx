@@ -16,6 +16,8 @@ import { Badge } from '@/components/ui/badge';
 import EmailPdfModal, { type EmailPdfDraft } from '@/components/EmailPdfModal';
 import {
   buildConsolidatedFuelReport,
+  extractFuelOcrCandidates,
+  parseFuelDraftNumber,
   buildKmReportGroups,
   formatDateBr,
   formatMoney,
@@ -92,6 +94,7 @@ export default function CombustivelQRAdminPage() {
   const [correctionDraft, setCorrectionDraft] = useState({ valor: '', litros: '', preco: '', km: '', observacao: '' });
   const [savingCorrection, setSavingCorrection] = useState(false);
   const [reprocessing, setReprocessing] = useState(false);
+  const [ocrTexts, setOcrTexts] = useState<string[]>([]);
 
   const loadBase = useCallback(async () => {
     setLoadingBase(true);
@@ -284,7 +287,8 @@ export default function CombustivelQRAdminPage() {
   };
 
   const openCorrection = (record: FuelReportRecord) => {
-    const showNumber = (value?: number | null) => Number(value || 0) > 0 ? String(value) : '';
+    const showNumber = (value?: number | null) => Number(value || 0) > 0 ? String(value).replace('.', ',') : '';
+    setOcrTexts([]);
     setCorrectionRecord(record);
     setCorrectionDraft({
       valor: showNumber(record.valor),
@@ -295,23 +299,23 @@ export default function CombustivelQRAdminPage() {
     });
   };
 
-  const parseDraftNumber = (value: string) => {
-    const normalized = String(value || '').trim().replace(/\./g, '').replace(',', '.');
-    if (!normalized) return null;
-    const number = Number(normalized);
-    return Number.isFinite(number) && number > 0 ? number : null;
-  };
-
   const saveCorrection = async () => {
-    if (!correctionRecord) return;
+    if (!correctionRecord || !canCorrect) return;
+    const valor = parseFuelDraftNumber(correctionDraft.valor);
+    const litros = parseFuelDraftNumber(correctionDraft.litros);
+    const preco = parseFuelDraftNumber(correctionDraft.preco);
+    const km = parseFuelDraftNumber(correctionDraft.km, true);
+    if ([[correctionDraft.valor, valor], [correctionDraft.litros, litros], [correctionDraft.preco, preco], [correctionDraft.km, km]].some(([input, parsed]) => String(input).trim() && parsed === null)) {
+      return toast.error('Número inválido. Confira os separadores decimais e informe somente números.');
+    }
     setSavingCorrection(true);
     try {
       const { data, error } = await supabase.rpc('admin_corrigir_abastecimento_manual' as any, {
         p_id: correctionRecord.id,
-        p_valor: parseDraftNumber(correctionDraft.valor),
-        p_litros: parseDraftNumber(correctionDraft.litros),
-        p_valor_por_litro: parseDraftNumber(correctionDraft.preco),
-        p_km: parseDraftNumber(correctionDraft.km),
+        p_valor: valor,
+        p_litros: litros,
+        p_valor_por_litro: preco,
+        p_km: km,
         p_observacao: correctionDraft.observacao || null,
       });
       const result = data as any;
@@ -327,31 +331,55 @@ export default function CombustivelQRAdminPage() {
   };
 
   const reprocessCorrection = async () => {
-    if (!correctionRecord?.acesso_externo_id || !correctionRecord?.autorizacao_id) {
-      return toast.error('Este registro antigo não possui vínculo suficiente para reprocessamento automático.');
-    }
-    if (!correctionRecord.foto_bomba_url || !correctionRecord.foto_painel_url || !correctionRecord.foto_recibo_url) {
-      return toast.error('As três fotos são necessárias para reprocessar automaticamente.');
-    }
+    if (!correctionRecord || !canCorrect) return;
+    const urls = [correctionRecord.foto_bomba_url, correctionRecord.foto_painel_url, correctionRecord.foto_recibo_url];
+    if (!urls.some(Boolean)) return toast.error('Nenhuma foto está disponível neste registro.');
     setReprocessing(true);
+    setOcrTexts([]);
     try {
-      const { data, error } = await supabase.functions.invoke('topac-abastecimento-leitura', {
-        body: {
-          acessoId: correctionRecord.acesso_externo_id,
-          autorizacaoId: correctionRecord.autorizacao_id,
-          fotoBombaUrl: correctionRecord.foto_bomba_url,
-          fotoPainelUrl: correctionRecord.foto_painel_url,
-          fotoReciboUrl: correctionRecord.foto_recibo_url,
-        },
-      });
-      const result = data as any;
-      if (error || !result?.ok) throw new Error(result?.error || error?.message || 'A leitura automática não pôde ser concluída.');
-      if (result.revisao_manual) toast.warning('As fotos foram relidas, mas ainda há dados que precisam de conferência manual.');
-      else toast.success('Leitura automática concluída e dados atualizados.');
-      setCorrectionRecord(null);
-      await loadReport();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Não foi possível reprocessar as fotos.');
+      const { createWorker } = await import('tesseract.js');
+      const worker = await createWorker('por');
+      const texts: string[] = [];
+      let failed = 0;
+      try {
+        const trustedOrigin = new URL(import.meta.env.VITE_SUPABASE_URL).origin;
+        for (const url of urls) {
+          if (!url) { texts.push(''); failed += 1; continue; }
+          try {
+            const photo = new URL(url);
+            if (photo.protocol !== 'https:' || photo.origin !== trustedOrigin || photo.username || photo.password ||
+                !/^\/storage\/v1\/object\/(?:public|sign)\/(?:abastecimento-fotos|ponto-veiculo)\//.test(photo.pathname)) {
+              throw new Error('Foto fora do armazenamento autorizado.');
+            }
+            const response = await fetch(photo, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000) });
+            if (!response.ok) throw new Error('Foto indisponível.');
+            const blob = await response.blob();
+            if (!/^image\/(?:jpeg|png|webp)$/i.test(blob.type) || blob.size > 10 * 1024 * 1024) throw new Error('Imagem inválida.');
+            const result = await worker.recognize(blob);
+            texts.push(result.data.confidence >= 50 ? result.data.text : '');
+          } catch {
+            texts.push('');
+            failed += 1;
+          }
+        }
+      } finally {
+        await worker.terminate();
+      }
+      setOcrTexts(texts);
+      const result = extractFuelOcrCandidates(texts[0] || '', texts[1] || '', texts[2] || '');
+      const draftNumber = (value: number | null | undefined) => value == null ? '' : String(value).replace('.', ',');
+      setCorrectionDraft(previous => ({
+        ...previous,
+        valor: previous.valor || draftNumber(result.fuel?.valor),
+        litros: previous.litros || draftNumber(result.fuel?.litros),
+        preco: previous.preco || draftNumber(result.fuel?.preco),
+        km: previous.km || draftNumber(result.km),
+      }));
+      if (!result.fuel && !result.km) toast.warning('A leitura local não confirmou valores. Confira as fotos manualmente.');
+      else toast.info('Sugestões preenchidas nos campos vazios. Confira as fotos e salve manualmente.');
+      if (failed) toast.warning('Uma ou mais fotos não puderam ser lidas. A conferência manual continua disponível.');
+    } catch {
+      toast.error('Não foi possível iniciar a leitura local. Confira as fotos e preencha os dados manualmente.');
     } finally {
       setReprocessing(false);
     }
@@ -526,7 +554,7 @@ export default function CombustivelQRAdminPage() {
           {correctionRecord && <div className="space-y-5">
             <div className="flex items-start gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
-              <div className="text-sm"><strong>Comprovante preservado.</strong><div className="text-muted-foreground">Confira as fotos. Se a leitura automática não conseguir identificar algum campo, preencha abaixo somente o que você conseguir ler.</div></div>
+              <div className="text-sm"><strong>Comprovante preservado.</strong><div className="text-muted-foreground">Confira as fotos. A leitura local sugere valores, sem enviá-los a serviços de OCR externos. Confira as fotos e salve somente os dados que conseguir confirmar.</div></div>
             </div>
 
             <div className="grid gap-3 md:grid-cols-3">
@@ -541,6 +569,11 @@ export default function CombustivelQRAdminPage() {
               </div>)}
             </div>
 
+            {ocrTexts.some(Boolean) && <details className="rounded-lg border p-3 text-sm">
+              <summary className="cursor-pointer font-medium">Texto reconhecido localmente (não confirmado)</summary>
+              {ocrTexts.map((text, index) => text && <div key={index} className="mt-2"><p className="font-medium">{['Bomba', 'Painel / KM', 'Recibo'][index]}</p><pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words text-xs">{text}</pre></div>)}
+            </details>}
+
             <div className="grid gap-3 md:grid-cols-4">
               <div><Label>Valor total (R$)</Label><Input inputMode="decimal" value={correctionDraft.valor} onChange={(e) => setCorrectionDraft({ ...correctionDraft, valor: e.target.value })} placeholder="Ex.: 302,87" /></div>
               <div><Label>Litros</Label><Input inputMode="decimal" value={correctionDraft.litros} onChange={(e) => setCorrectionDraft({ ...correctionDraft, litros: e.target.value })} placeholder="Ex.: 44,671" /></div>
@@ -552,7 +585,7 @@ export default function CombustivelQRAdminPage() {
 
             <div className="flex flex-wrap justify-end gap-2">
               <Button variant="outline" onClick={() => void reprocessCorrection()} disabled={reprocessing || savingCorrection}>
-                {reprocessing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}Tentar leitura novamente
+                {reprocessing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{reprocessing ? 'Lendo fotos no navegador…' : 'Leitura local das fotos'}
               </Button>
               <Button onClick={() => void saveCorrection()} disabled={savingCorrection || reprocessing}>
                 {savingCorrection ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}Salvar conferência manual

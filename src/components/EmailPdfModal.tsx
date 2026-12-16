@@ -171,7 +171,7 @@ export const EmailPdfModal: React.FC<EmailPdfModalProps> = ({ open, draft, onOpe
     if (!draft || !open) return;
     const atestado = isAtestadoSubject(draft.subject || '');
     const admissional = isAdmissionalSubject(draft.subject || '');
-    const baseBody = atestado ? buildAtestadoBody(draft.body || '') : admissional ? buildAdmissionalBody(draft.body || '') : draft.body || '';
+    const baseBody = atestado ? buildAtestadoBody(draft.body || '') : draft.body || '';
     const baseTo = normalizeTopacRecipients(atestado ? ATESTADO_TO : draft.to);
     const baseCc = atestado ? ATESTADO_CC : draft.cc || [];
     const policy = applyTopacEmailPolicy({

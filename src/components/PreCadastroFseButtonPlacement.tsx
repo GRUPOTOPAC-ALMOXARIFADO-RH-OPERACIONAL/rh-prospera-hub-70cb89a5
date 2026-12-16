@@ -160,12 +160,14 @@ const PreCadastroFseButtonPlacement = () => {
       const companyControl = findControlByLabel('Empresa contratante') as HTMLSelectElement | null;
       const roleControl = findControlByLabel('Funcao') as HTMLSelectElement | null;
       const salaryControl = findControlByLabel('Salario') as HTMLInputElement | null;
+      const examDateControl = findControlByLabel('Data do exame / ASO') as HTMLInputElement | null;
       const companyId = clean(companyControl?.value);
       const role = clean(roleControl?.value);
       const salary = Number(salaryControl?.value || 0);
+      const examDate = clean(examDateControl?.value);
 
-      if (!companyId || !role || !(salary > 0)) {
-        toast.error('Antes de confirmar, selecione EMPRESA + CARGO/VAGA e informe o SALÁRIO.');
+      if (!companyId || !role || !(salary > 0) || !examDate) {
+        toast.error('Antes de confirmar, selecione EMPRESA + CARGO/VAGA + DATA DO EXAME e informe o SALÁRIO.');
         return;
       }
 
@@ -216,6 +218,7 @@ const PreCadastroFseButtonPlacement = () => {
             empresa_id: companyId,
             funcao: role,
             salario: salary,
+            data_exame: examDate,
             beneficios: savedRow.beneficios || '',
             insalubridade: savedRow.insalubridade || '',
             por: auth.user?.id || null,
@@ -232,7 +235,7 @@ const PreCadastroFseButtonPlacement = () => {
         pre_cadastro_id: row.id,
         tipo: 'aguardando_aso',
         descricao: 'Empresa, cargo e salário confirmados pelo RH; guia ASO gerada.',
-        dados: { empresa_id: companyId, funcao: role, salario: salary, beneficios: savedRow.beneficios || '', insalubridade: savedRow.insalubridade || '' },
+        dados: { empresa_id: companyId, funcao: role, salario: salary, data_exame: examDate, beneficios: savedRow.beneficios || '', insalubridade: savedRow.insalubridade || '' },
         created_by: auth.user?.id || null,
       });
 

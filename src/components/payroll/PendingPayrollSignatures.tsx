@@ -5,15 +5,11 @@ import { supabase } from '@/integrations/supabase/client';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { toast } from 'sonner';
+import { INVALID_ASSISTED_WHATSAPP_PHONE_MESSAGE, normalizeAssistedWhatsAppPhone, openAssistedWhatsApp } from '@/lib/assistedWhatsApp';
 
 const digits = (value: unknown) => String(value || '').replace(/\D/g, '');
 
-const normalizeWhatsappPhone = (value: unknown) => {
-  const phone = digits(value);
-  if (phone.length === 10 || phone.length === 11) return `55${phone}`;
-  if ((phone.length === 12 || phone.length === 13) && phone.startsWith('55')) return phone;
-  return '';
-};
 
 const formatPhone = (value: unknown) => {
   const phone = digits(value);
@@ -84,7 +80,7 @@ const isActuallyPending = (row: PendingRow) => {
   return true;
 };
 
-const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ companyId, autoOpen = false }) => {
+const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ companyId, competencia, autoOpen = false }) => {
   const { companies, employees } = useApp();
   const company = companies.find(item => item.id === companyId);
   const portalSlug = String((company as any)?.codigo || '').trim().toLowerCase();
@@ -96,6 +92,7 @@ const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ com
   const [open, setOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkIndex, setBulkIndex] = useState(0);
+  const [bulkOpenedForId, setBulkOpenedForId] = useState('');
   const autoOpenedRef = useRef(false);
 
   const load = useCallback(async () => {
@@ -106,6 +103,7 @@ const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ com
         .from('payroll_signature_status_v')
         .select('employee_id,employee_name,document_id,competencia,document_type,holerite_confirmed,payment_confirmed,signature_status,signed_at')
         .eq('company_id', companyId)
+        .eq('competencia', competencia)
         .order('competencia', { ascending: false })
         .order('employee_name', { ascending: true, nullsFirst: false });
       if (error) throw error;
@@ -116,7 +114,7 @@ const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ com
     } finally {
       setLoading(false);
     }
-  }, [companyId]);
+  }, [companyId, competencia]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -138,7 +136,7 @@ const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ com
         employee_id: employeeId,
         name: employee?.name || row.employee_name || 'Funcionário',
         phoneRaw,
-        whatsappPhone: normalizeWhatsappPhone(phoneRaw),
+        whatsappPhone: normalizeAssistedWhatsAppPhone(phoneRaw),
         documents: [],
       };
 
@@ -158,30 +156,79 @@ const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ com
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
   }, [rows, employees]);
 
-  const sendWhatsApp = useCallback((employee: PendingEmployee) => {
-    if (!employee.whatsappPhone) return;
-    const pendingText = [...new Set(employee.documents.map(pendingDocumentLabel))].join(', ') || 'documento(s) já liberado(s)';
-    const plural = employee.documents.length > 1;
-    const text = `Olá, ${employee.name}! Você possui ${employee.documents.length} documento${plural ? 's' : ''} já liberado${plural ? 's' : ''} no Portal TOPAC RH PRO da ${company?.name || 'empresa'} que ainda ${plural ? 'constam' : 'consta'} como pendente${plural ? 's' : ''} de assinatura.\n\nPendência${plural ? 's' : ''}: ${pendingText}.\n\nAcesse pelo link abaixo e entre com seu CPF, data de nascimento e os 4 últimos números do celular cadastrado:\n\n${portalUrl}`;
-    window.open(`https://wa.me/${employee.whatsappPhone}?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
-  }, [company?.name, portalUrl]);
+  // ASSISTED_WHATSAPP_UNIFIED_V1
+  const recordWhatsAppEvent = useCallback(async (employee: PendingEmployee, eventType: 'WHATSAPP_ABERTO' | 'WHATSAPP_CONTATO_PULADO' | 'WHATSAPP_FLUXO_AVANCADO') => {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) return;
+      await fetch('/api/payroll-admin', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          action: 'assisted-whatsapp-event',
+          company_id: companyId,
+          employee_id: employee.employee_id,
+          event_type: eventType,
+          competencia,
+          document_ids: employee.documents.map(doc => doc.document_id),
+          context: 'assinatura_digital',
+        }),
+      });
+    } catch (error) {
+      console.warn('[assisted-whatsapp-event]', error);
+    }
+  }, [companyId, competencia]);
 
-  const validPending = useMemo(() => pending.filter(item => Boolean(item.whatsappPhone)), [pending]);
-  const withoutPhone = pending.length - validPending.length;
+  const buildSignatureMessage = useCallback((employee: PendingEmployee) => {
+    const comp = competenceLabel(competencia || employee.documents[0]?.competencia || '');
+    return [
+      `Olá, ${employee.name}.`,
+      '',
+      `Identificamos documento(s) pendente(s) de assinatura referente(s) ao fechamento de ${comp}.`,
+      '',
+      'Acesse o link abaixo para visualizar e realizar sua assinatura:',
+      '',
+      portalUrl,
+      '',
+      'TOPAC RH PRO',
+    ].join('\n');
+  }, [competencia, portalUrl]);
+
+  const sendWhatsApp = useCallback((employee: PendingEmployee) => {
+    const result = openAssistedWhatsApp(employee.phoneRaw, buildSignatureMessage(employee));
+    if (!result.ok) {
+      toast.error(result.reason === 'invalid_phone'
+        ? INVALID_ASSISTED_WHATSAPP_PHONE_MESSAGE
+        : 'Não foi possível abrir o WhatsApp neste navegador. Tente novamente.');
+      return false;
+    }
+    void recordWhatsAppEvent(employee, 'WHATSAPP_ABERTO');
+    return true;
+  }, [buildSignatureMessage, recordWhatsAppEvent]);
+
+  const withoutPhone = pending.filter(item => !item.whatsappPhone).length;
   const totalDocuments = useMemo(() => pending.reduce((sum, item) => sum + item.documents.length, 0), [pending]);
-  const bulkDone = validPending.length > 0 && bulkIndex >= validPending.length;
-  const currentBulk = bulkIndex < validPending.length ? validPending[bulkIndex] : null;
+  const bulkDone = pending.length > 0 && bulkIndex >= pending.length;
+  const currentBulk = bulkIndex < pending.length ? pending[bulkIndex] : null;
 
   const startBulk = useCallback(() => {
     setBulkIndex(0);
+    setBulkOpenedForId('');
     setBulkOpen(true);
   }, []);
 
   const sendCurrentBulk = useCallback(() => {
     if (!currentBulk) return;
-    sendWhatsApp(currentBulk);
-    setBulkIndex(index => Math.min(index + 1, validPending.length));
-  }, [currentBulk, sendWhatsApp, validPending.length]);
+    if (sendWhatsApp(currentBulk)) setBulkOpenedForId(currentBulk.employee_id);
+  }, [currentBulk, sendWhatsApp]);
+
+  const advanceBulk = useCallback((eventType: 'WHATSAPP_CONTATO_PULADO' | 'WHATSAPP_FLUXO_AVANCADO') => {
+    if (!currentBulk) return;
+    void recordWhatsAppEvent(currentBulk, eventType);
+    setBulkOpenedForId('');
+    setBulkIndex(index => Math.min(index + 1, pending.length));
+  }, [currentBulk, pending.length, recordWhatsAppEvent]);
 
   useEffect(() => {
     if (!autoOpen || loading || autoOpenedRef.current || pending.length === 0) return;
@@ -210,7 +257,7 @@ const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ com
                 {loading
                   ? 'Atualizando assinaturas...'
                   : pending.length
-                    ? `${pending.length} funcionário(s) com ${totalDocuments} documento(s) realmente liberado(s) e ainda não assinado(s). O mês selecionado não interfere nesta cobrança.`
+                    ? `${pending.length} funcionário(s) com ${totalDocuments} documento(s) realmente liberado(s) e ainda não assinado(s) na competência ${competenceLabel(competencia)}.`
                     : 'Nenhum documento já liberado está pendente de assinatura.'}
               </p>
               {!loading && withoutPhone > 0 && <p className="mt-1 flex items-center gap-1 text-[11px] text-amber-300"><AlertTriangle className="h-3 w-3" />{withoutPhone} pendente(s) sem telefone válido cadastrado.</p>}
@@ -226,7 +273,7 @@ const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ com
               <Users className="mr-2 h-4 w-4" />
               Ver pendentes
             </Button>
-            <Button size="sm" onClick={startBulk} disabled={loading || validPending.length === 0} className="bg-emerald-600 text-white hover:bg-emerald-500">
+            <Button size="sm" onClick={startBulk} disabled={loading || pending.length === 0} className="bg-emerald-600 text-white hover:bg-emerald-500">
               <Send className="mr-2 h-4 w-4" />
               Enviar em massa
             </Button>
@@ -243,8 +290,8 @@ const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ com
               <span><strong>{company?.name || 'Empresa'}</strong> · {pending.length} funcionário(s) · {totalDocuments} documento(s)</span>
               <p className="mt-1 text-muted-foreground">A lista considera somente documentos já liberados para assinatura. Mês ainda não fechado ou holerite sem pagamento confirmado não entra.</p>
             </div>
-            <Button size="sm" onClick={startBulk} disabled={validPending.length === 0} className="shrink-0 bg-emerald-600 text-white hover:bg-emerald-500">
-              <Send className="mr-2 h-4 w-4" />Enviar em massa ({validPending.length})
+            <Button size="sm" onClick={startBulk} disabled={pending.length === 0} className="shrink-0 bg-emerald-600 text-white hover:bg-emerald-500">
+              <Send className="mr-2 h-4 w-4" />Enviar em massa ({pending.length})
             </Button>
           </div>
 
@@ -260,8 +307,8 @@ const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ com
                   <p className="mt-1 text-[11px] text-muted-foreground">{[...new Set(employee.documents.map(pendingDocumentLabel))].join(' · ')}</p>
                 </div>
 
-                <Button size="sm" onClick={() => sendWhatsApp(employee)} disabled={!employee.whatsappPhone} className="shrink-0 bg-emerald-600 text-white hover:bg-emerald-500" title={employee.whatsappPhone ? `Enviar lembrete para ${employee.name}` : 'Funcionário sem telefone válido cadastrado'}>
-                  <MessageCircle className="mr-2 h-4 w-4" />{employee.whatsappPhone ? 'Enviar WhatsApp' : 'Sem telefone'}
+                <Button size="sm" onClick={() => void sendWhatsApp(employee)} className="shrink-0 bg-emerald-600 text-white hover:bg-emerald-500" title={employee.whatsappPhone ? `Abrir WhatsApp para ${employee.name}` : INVALID_ASSISTED_WHATSAPP_PHONE_MESSAGE}>
+                  <MessageCircle className="mr-2 h-4 w-4" />{employee.whatsappPhone ? 'Enviar WhatsApp' : 'Telefone inválido'}
                 </Button>
               </div>
             ))}
@@ -273,12 +320,12 @@ const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ com
         <DialogContent className="max-w-md">
           <DialogHeader><DialogTitle>Envio em massa — {company?.name || 'Empresa'}</DialogTitle></DialogHeader>
 
-          {validPending.length === 0 ? (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">Nenhum pendente possui telefone válido para WhatsApp.</div>
+          {pending.length === 0 ? (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">Nenhum documento pendente foi localizado para esta empresa e competência.</div>
           ) : bulkDone ? (
             <div className="space-y-4 text-center">
               <div className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-emerald-500/15 text-emerald-400"><CheckCircle2 className="h-6 w-6" /></div>
-              <div><p className="font-semibold text-foreground">Fila concluída</p><p className="mt-1 text-xs text-muted-foreground">Foram preparados {validPending.length} contatos com pendências reais para envio pelo WhatsApp.</p></div>
+              <div><p className="font-semibold text-foreground">Fila concluída</p><p className="mt-1 text-xs text-muted-foreground">Foram preparados {pending.length} contatos com pendências reais para envio pelo WhatsApp.</p></div>
               <Button className="w-full" onClick={() => setBulkOpen(false)}>Concluir</Button>
             </div>
           ) : currentBulk ? (
@@ -286,7 +333,7 @@ const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ com
               <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.07] p-4">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-400">Contato {bulkIndex + 1} de {validPending.length}</p>
+                    <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-400">Contato {bulkIndex + 1} de {pending.length}</p>
                     <p className="mt-1 truncate text-base font-bold text-foreground">{currentBulk.name}</p>
                     <p className="mt-1 text-xs text-muted-foreground">{formatPhone(currentBulk.phoneRaw)} · {currentBulk.documents.length} documento(s)</p>
                   </div>
@@ -294,10 +341,18 @@ const PendingPayrollSignatures: React.FC<PendingPayrollSignaturesProps> = ({ com
                 </div>
               </div>
 
-              <div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${Math.round((bulkIndex / validPending.length) * 100)}%` }} /></div>
+              <div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${Math.round((bulkIndex / pending.length) * 100)}%` }} /></div>
               <p className="text-xs leading-relaxed text-muted-foreground">O WhatsApp abre a conversa com a mensagem pronta. Envie e, ao voltar ao TOPAC RH PRO, continue para o próximo contato.</p>
-              <Button className="w-full bg-emerald-600 text-white hover:bg-emerald-500" onClick={sendCurrentBulk}><Send className="mr-2 h-4 w-4" />Abrir WhatsApp e avançar</Button>
-              <Button variant="outline" className="w-full" onClick={() => setBulkIndex(index => Math.min(index + 1, validPending.length))}>Pular este contato</Button>
+              {!currentBulk.whatsappPhone && <p className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">{INVALID_ASSISTED_WHATSAPP_PHONE_MESSAGE}</p>}
+              {bulkOpenedForId === currentBulk.employee_id ? (
+                <>
+                  <Button className="w-full bg-emerald-600 text-white hover:bg-emerald-500" onClick={() => advanceBulk('WHATSAPP_FLUXO_AVANCADO')}><Send className="mr-2 h-4 w-4" />Próximo contato</Button>
+                  <Button variant="outline" className="w-full" onClick={sendCurrentBulk}><MessageCircle className="mr-2 h-4 w-4" />Abrir WhatsApp novamente</Button>
+                </>
+              ) : (
+                <Button className="w-full bg-emerald-600 text-white hover:bg-emerald-500" onClick={sendCurrentBulk}><Send className="mr-2 h-4 w-4" />Abrir WhatsApp</Button>
+              )}
+              <Button variant="outline" className="w-full" onClick={() => advanceBulk('WHATSAPP_CONTATO_PULADO')}>Pular este contato</Button>
             </div>
           ) : null}
         </DialogContent>

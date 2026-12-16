@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { buildConsolidatedFuelReport, buildKmReportGroups, resolveFuelPeriod, type FuelReportRecord, type KmReportRecord } from '@/lib/abastecimentoReports';
+import { buildConsolidatedFuelReport, buildKmReportGroups, resolveFuelPeriod, parseFuelDraftNumber, extractFuelOcrCandidates, type FuelReportRecord, type KmReportRecord } from '@/lib/abastecimentoReports';
 
 const base = {
   filial: null, placa: null, hora: '10:00:00', combustivel: 'Diesel', litros: 10, valor_por_litro: 5,
@@ -80,5 +80,36 @@ describe('buildKmReportGroups', () => {
     const kmPdf = source.slice(source.indexOf('export const generateKmReportPdf'));
     expect(kmPdf).toContain('splitTextToSize');
     expect(kmPdf).not.toContain('motivo_rota.slice');
+  });
+});
+
+
+describe('fuel manual input and local OCR suggestions', () => {
+  it('preserves both Brazilian and decimal-dot values without multiplying them', () => {
+    expect(parseFuelDraftNumber('302.87')).toBe(302.87);
+    expect(parseFuelDraftNumber('302,87')).toBe(302.87);
+    expect(parseFuelDraftNumber('44,671')).toBe(44.671);
+    expect(parseFuelDraftNumber('6.780')).toBe(6.78);
+    expect(parseFuelDraftNumber('1.234,56')).toBe(1234.56);
+    expect(parseFuelDraftNumber('90100', true)).toBe(90100);
+  });
+  it('rejects malformed, mixed, negative, non-integer KM and empty inputs', () => {
+    for (const invalid of ['1,2,3', '1.23.45', '2e3', '10 reais', '-1', '0', '']) {
+      expect(parseFuelDraftNumber(invalid)).toBeNull();
+    }
+    expect(parseFuelDraftNumber('90.100', true)).toBeNull();
+  });
+  const pump = 'TOTAL R$ 300,00\nLITROS 50,000\nPREÇO POR LITRO 6,000';
+  const receipt = 'VALOR TOTAL 300.00\nQUANTIDADE 50.000\nPREÇO UNITÁRIO 6.000';
+  it('suggests only mutually corroborated fuel amounts and a labeled KM', () => {
+    expect(extractFuelOcrCandidates(pump, 'HODÔMETRO 90100', receipt))
+      .toEqual({ fuel: { valor: 300, litros: 50, preco: 6 }, km: 90100 });
+  });
+  it('does not infer from unlabeled readings, arithmetic mismatches or divergent receipts', () => {
+    expect(extractFuelOcrCandidates(pump, '90100', '')).toEqual({ fuel: null, km: null });
+    expect(extractFuelOcrCandidates(pump.replace('300,00', '500,00'), 'KM 90100.5', receipt))
+      .toEqual({ fuel: null, km: null });
+    expect(extractFuelOcrCandidates(pump, 'KM 90100\nKM 90200', receipt.replace('300.00', '360.00').replace('6.000', '7.200')))
+      .toEqual({ fuel: null, km: null });
   });
 });

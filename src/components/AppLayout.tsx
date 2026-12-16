@@ -7,6 +7,7 @@ import EpiSemestralAlert from '@/components/EpiSemestralAlert';
 import ArchiveCoverDialog from '@/components/ArchiveCoverDialog';
 import FechamentoEtiquetasAddon from '@/components/FechamentoEtiquetasAddon';
 import CabinetLabelsAddon from '@/components/CabinetLabelsAddon';
+import SupportCenter from '@/components/SupportCenter';
 import { useApp } from '@/context/AppContext';
 import { useActivityTracker } from '@/hooks/useActivityTracker';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -101,8 +102,40 @@ const AppLayout: React.FC = () => {
   }, [userMenuOpen]);
 
   useEffect(() => {
-    document.body.classList.add('topac-neon-body');
-    return () => document.body.classList.remove('topac-neon-body');
+    const body = document.body;
+    const vars: Record<string, string> = {
+      '--background': '225 38% 3%',
+      '--foreground': '0 0% 96%',
+      '--card': '225 28% 5%',
+      '--card-foreground': '0 0% 96%',
+      '--popover': '225 28% 5%',
+      '--popover-foreground': '0 0% 96%',
+      '--primary': '43 100% 50%',
+      '--primary-foreground': '230 45% 4%',
+      '--secondary': '269 35% 12%',
+      '--secondary-foreground': '0 0% 95%',
+      '--muted': '225 20% 10%',
+      '--muted-foreground': '230 8% 58%',
+      '--accent': '271 91% 60%',
+      '--accent-foreground': '0 0% 100%',
+      '--border': '270 35% 22%',
+      '--input': '230 18% 16%',
+      '--ring': '270 91% 60%',
+    };
+    const previous = new Map<string, string>();
+    Object.entries(vars).forEach(([key, value]) => {
+      previous.set(key, body.style.getPropertyValue(key));
+      body.style.setProperty(key, value);
+    });
+    body.classList.add('topac-neon-body', 'dark');
+    return () => {
+      body.classList.remove('topac-neon-body', 'dark');
+      Object.keys(vars).forEach((key) => {
+        const value = previous.get(key) || '';
+        if (value) body.style.setProperty(key, value);
+        else body.style.removeProperty(key);
+      });
+    };
   }, []);
 
   if (roleLoading) return <StableLoading label="Carregando permissão do usuário..." />;
@@ -137,6 +170,7 @@ const AppLayout: React.FC = () => {
     return (
       <div className="topac-neon-skin min-h-screen bg-[#020609] text-zinc-100">
         <ErrorBoundary><AdminMobileLayout /></ErrorBoundary>
+        <SupportCenter />
       </div>
     );
   }
@@ -315,6 +349,7 @@ const AppLayout: React.FC = () => {
 
       <FechamentoEtiquetasAddon />
       <CabinetLabelsAddon />
+      <SupportCenter />
       <ArchiveCoverDialog open={archiveCoverOpen} onOpenChange={setArchiveCoverOpen} />
       <EmployeeSmartEditOverlay />
     </div>

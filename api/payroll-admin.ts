@@ -249,6 +249,30 @@ export default async function handler(req: any, res?: any) {
     const body = readBody(req);
     const action = String(body.action || '');
 
+    if (action === 'assisted-whatsapp-event') {
+      const companyId = String(body.company_id || '').trim();
+      const employeeId = String(body.employee_id || '').trim();
+      const eventType = String(body.event_type || '').trim();
+      const allowedEvents = new Set(['WHATSAPP_ABERTO', 'WHATSAPP_CONTATO_PULADO', 'WHATSAPP_FLUXO_AVANCADO']);
+      if (!companyId || !employeeId || !allowedEvents.has(eventType)) return sendJson(res, { ok: false, error: 'invalid_assisted_whatsapp_event' }, 400);
+      await assertAdminArchiveAccess(service, companyId, isAdmin);
+      await addEvent(service, {
+        company_id: companyId,
+        employee_id: employeeId,
+        event_type: eventType,
+        actor_type: 'ADMIN',
+        actor_user_id: user.id,
+        payload: {
+          competencia: String(body.competencia || ''),
+          document_ids: Array.isArray(body.document_ids) ? body.document_ids.map(String) : [],
+          context: String(body.context || 'assinatura_digital'),
+          assisted: true,
+          provider_confirmation: false,
+        },
+      });
+      return sendJson(res, { ok: true, recorded: eventType });
+    }
+
     if (['release-send','resend-link','manual-reminder','discard-unmatched-receipts'].includes(action)) {
       return sendJson(res, { ok: false, error: 'legacy_flow_disabled', public_portal: '/holerite' }, 410);
     }
@@ -342,9 +366,6 @@ export default async function handler(req: any, res?: any) {
         dossier_url: await signedUrl(service, complete.dossierPath, 900),
         dossier_scope: 'ALL_SIGNED_DOCUMENTS_ALL_COMPETENCIAS',
         dossier_document_count: complete.documentCount,
-        dossier_sha256: complete.dossierHash,
-        index_url: await signedUrl(service, complete.indexPath, 900),
-        manifest: complete.manifest,
       });
     }
 
