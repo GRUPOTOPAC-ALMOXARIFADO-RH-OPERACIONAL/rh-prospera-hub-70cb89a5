@@ -211,6 +211,30 @@ const PayrollPortalAdminModule: React.FC<{ companyId: string; competencia: strin
     }, AUTO_REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [companyId, competencia, enabled, uploading]);
+
+  const allowedPayrollCompanies = useMemo(() => companies
+    .filter((item:any) => ALLOWED_CODES.has(String(item?.codigo || '').trim().toLowerCase()) && ALLOWED_CNPJS.has(digits(item?.cnpj)))
+    .sort((a:any,b:any) => String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR')), [companies]);
+
+  const printableCurrentRows = useMemo(() => rows.filter(row =>
+    Boolean(row.document_id) && !isSignatureExcluded(
+      employees.find((employee:any) => employee.id === row.employee_id) || { cargo:row.employee_role || row.employee_cargo || '' }
+    )
+  ), [rows, employees]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const valid = new Set(printableCurrentRows.map(row => String(row.document_id)));
+    setSelectedReceiptIds(current => {
+      const next = current.filter(id => valid.has(id));
+      return next.length === current.length ? current : next;
+    });
+  }, [enabled, printableCurrentRows]);
+
+  const selectedPrintableRows = useMemo(() =>
+    printableCurrentRows.filter(row => selectedReceiptIds.includes(String(row.document_id))),
+  [printableCurrentRows, selectedReceiptIds]);
+
   if (!enabled) return null;
 
   const copyPortal = async () => {
@@ -672,25 +696,6 @@ Quem estiver com pendência indicada acima precisa regularizar a assinatura pelo
       toast.error(error?.message || 'Não foi possível gerar o dossiê completo.');
     }
   };
-
-  const allowedPayrollCompanies = useMemo(() => companies
-    .filter((item:any) => ALLOWED_CODES.has(String(item?.codigo || '').trim().toLowerCase()) && ALLOWED_CNPJS.has(digits(item?.cnpj)))
-    .sort((a:any,b:any) => String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR')), [companies]);
-
-  const printableCurrentRows = useMemo(() => rows.filter(row =>
-    Boolean(row.document_id) && !isSignatureExcluded(
-      employees.find((employee:any) => employee.id === row.employee_id) || { cargo:row.employee_role || row.employee_cargo || '' }
-    )
-  ), [rows, employees]);
-
-  useEffect(() => {
-    const valid = new Set(printableCurrentRows.map(row => String(row.document_id)));
-    setSelectedReceiptIds(current => current.filter(id => valid.has(id)));
-  }, [printableCurrentRows.map(row => String(row.document_id)).join('|')]);
-
-  const selectedPrintableRows = useMemo(() =>
-    printableCurrentRows.filter(row => selectedReceiptIds.includes(String(row.document_id))),
-  [printableCurrentRows, selectedReceiptIds]);
 
   const loadPrintableRows = async (targetCompanyId:string) => {
     const { data, error } = await (supabase as any)
