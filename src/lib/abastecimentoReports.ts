@@ -507,3 +507,56 @@ export const generateKmReportPdf = (
 
   return outputPdf(doc, `Relatorio_Quilometragem_${fileSuffix}.pdf`);
 };
+
+
+/** Parse the manual review form without silently multiplying decimal-dot inputs. */
+export function parseFuelDraftNumber(raw: string, integer = false): number | null {
+  const value = raw.trim();
+  if (!value) return null;
+  if (integer && !/^\d{1,7}$/.test(value)) return null;
+  let normalized = value;
+  if (!integer) {
+    if (/^\d{1,3}(?:\.\d{3})+,\d{1,3}$/.test(value)) normalized = value.replace(/\./g, '').replace(',', '.');
+    else if (/^\d+,\d{1,3}$/.test(value)) normalized = value.replace(',', '.');
+    else if (!/^\d+(?:\.\d{1,3})?$/.test(value)) return null;
+  }
+  const amount = Number(normalized);
+  return Number.isFinite(amount) && amount > 0 ? amount : null;
+}
+
+const normalizeFuelOcr = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+const fuelNumber = '(\\d{1,3}(?:\\.\\d{3})+,\\d{1,3}|\\d+[.,]\\d{1,3})';
+const matchingFuelNumber = (text: string, label: string) => {
+  const re = new RegExp('(?:^|\\n)[ \\t]*(?:' + label + ')[ \\t.:=\\-]*(?:R\\$[ \\t]*)?(?:\\n[ \\t]*)?' + fuelNumber + '(?![\\d.,])', 'g');
+  const values = Array.from(text.matchAll(re), match => parseFuelDraftNumber(match[1]));
+  const valid = values.filter((value): value is number => value !== null);
+  return valid.length && valid.every(value => value === valid[0]) ? valid[0] : null;
+};
+
+function extractLabeledFuel(text: string) {
+  const normalized = normalizeFuelOcr(text);
+  const valor = matchingFuelNumber(normalized, 'TOTAL A PAGAR|VALOR TOTAL|TOTAL|VALOR');
+  const litros = matchingFuelNumber(normalized, 'QUANTIDADE(?: DE LITROS)?|LITROS|VOLUME');
+  const preco = matchingFuelNumber(normalized, 'PRECO (?:POR LITRO|UNITARIO)|VALOR (?:POR LITRO|UNITARIO)|PRECO/LITRO');
+  if (valor == null || litros == null || preco == null) return null;
+  if (valor < 5 || valor > 10000 || litros < 0.5 || litros > 500 || preco < 1.5 || preco > 30) return null;
+  if (Math.abs(valor - litros * preco) > Math.max(0.10, valor * 0.01)) return null;
+  return { valor, litros, preco };
+}
+
+const closeFuelNumber = (a: number, b: number, tolerance: number) =>
+  Math.abs(a - b) <= Math.max(0.02, Math.max(a, b) * tolerance);
+
+/** OCR only provides draft suggestions. Never mark a record confirmed from OCR text. */
+export function extractFuelOcrCandidates(pumpText: string, panelText: string, receiptText: string) {
+  const pump = extractLabeledFuel(pumpText);
+  const receipt = extractLabeledFuel(receiptText);
+  const fuel = pump && receipt
+    && closeFuelNumber(pump.valor, receipt.valor, 0.01)
+    && closeFuelNumber(pump.litros, receipt.litros, 0.01)
+    && closeFuelNumber(pump.preco, receipt.preco, 0.01) ? pump : null;
+  const normalizedPanel = normalizeFuelOcr(panelText);
+  const kms = Array.from(normalizedPanel.matchAll(/(?:^|\n)[ \t]*(?:HODOMETRO|ODOMETRO|ODO|KM)[ \t.:=\-]*(?:\n[ \t]*)?(\d{4,7})(?![\d.,])/g), m => Number(m[1])).filter(value => value >= 1000);
+  const km = kms.length && kms.every(value => value === kms[0]) ? kms[0] : null;
+  return { fuel, km };
+}
